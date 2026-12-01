@@ -277,7 +277,11 @@ export default function CodeStudio() {
   const [previewDocument, setPreviewDocument] = useState("");
   const [previewKind, setPreviewKind] = useState<PreviewKind | null>(null);
   const [isDirty, setIsDirty] = useState(false);
+  const [savedFiles, setSavedFiles] = useState<WorkspaceFile[]>(starterFiles);
   const [exitDialogOpen, setExitDialogOpen] = useState(false);
+  const [saveAsOpen, setSaveAsOpen] = useState(false);
+  const [saveAsName, setSaveAsName] = useState("");
+  const [pendingTabAction, setPendingTabAction] = useState<{ kind: "close"; name: string } | { kind: "select"; name: string } | null>(null);
   const [rightPanel, setRightPanel] = useState<"preview" | "ai">("preview");
   const [aiMessages, setAiMessages] = useState<AiMessage[]>([]);
   const [aiInput, setAiInput] = useState("");
@@ -291,6 +295,7 @@ export default function CodeStudio() {
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [isImportingFiles, setIsImportingFiles] = useState(false);
+  const [isSavingWorkspace, setIsSavingWorkspace] = useState(false);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFileName, setNewFileName] = useState("");
   const [renameDialogOpen, setRenameDialogOpen] = useState(false);
@@ -444,12 +449,14 @@ export default function CodeStudio() {
         setFolders(remote.folders ?? []);
         if (remote.files.length) {
           setFiles(remote.files);
+          setSavedFiles(remote.files);
           setActiveName(remote.files[0].name);
           setOpenTabs(remote.files.slice(0, 4).map((file) => file.name));
           setSyncState("saved");
           setSyncMessage("Sinkron cloud aktif");
         } else if (localFiles.length) {
           setFiles(localFiles);
+          setSavedFiles(localFiles);
           setFolders(localFolders);
           setActiveName(localFiles[0].name);
           setOpenTabs(localFiles.slice(0, 4).map((file) => file.name));
@@ -463,6 +470,7 @@ export default function CodeStudio() {
         if (!active) return;
         if (localFiles.length) {
           setFiles(localFiles);
+          setSavedFiles(localFiles);
           setFolders(localFolders);
           setActiveName(localFiles[0].name);
           setOpenTabs(localFiles.slice(0, 4).map((file) => file.name));
@@ -495,10 +503,7 @@ export default function CodeStudio() {
       }, 0);
       return () => window.clearTimeout(storageError);
     }
-    if (!cloudSyncEnabled) {
-      const localSave = window.setTimeout(() => setIsDirty(false), 250);
-      return () => window.clearTimeout(localSave);
-    }
+    if (!cloudSyncEnabled) return;
     const timeout = window.setTimeout(() => {
       setSyncState("saving");
       setSyncMessage("Menyimpan perubahan");
@@ -509,12 +514,12 @@ export default function CodeStudio() {
       }).then(() => {
         setSyncState("saved");
         setSyncMessage("Semua perubahan tersinkron");
+        setSavedFiles(files);
         setIsDirty(false);
       }).catch((error: Error & { status?: number }) => {
         if (error.status === 401) {
           setSyncState("local");
           setSyncMessage("Masuk untuk sinkron antarperangkat");
-          setIsDirty(false);
         } else {
           setSyncState("error");
           setSyncMessage("Cloud belum tersedia; salinan lokal aman");
@@ -540,10 +545,24 @@ export default function CodeStudio() {
         event.preventDefault();
         runButtonRef.current?.click();
       }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void saveWorkspace();
+      }
     }
     window.addEventListener("keydown", runShortcut);
     return () => window.removeEventListener("keydown", runShortcut);
-  }, []);
+  }, [files, folders, cloudSyncEnabled, activeName, isDirty]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
+  }, [isDirty]);
 
   useEffect(() => {
     let active = true;
@@ -580,6 +599,48 @@ export default function CodeStudio() {
     setFiles((current) => current.map((file) => file.name === activeFile.name ? { ...file, content } : file));
   }
 
+  function getWorkspaceSnapshot() {
+    const editor = mobileEditorRef.current;
+    if (!activeFile || !editor) return files;
+    const content = editor.getValue();
+    if (content === activeFile.content) return files;
+    return files.map((file) => file.name === activeFile.name ? { ...file, content } : file);
+  }
+
+  function openSaveAs() {
+    const currentName = activeFile?.name ?? "";
+    const dotIndex = currentName.lastIndexOf(".");
+    const extension = dotIndex >= 0 ? currentName.slice(dotIndex) : ".html";
+    const baseName = dotIndex >= 0 ? currentName.slice(0, dotIndex) : currentName;
+    setSaveAsName(`${baseName}-copy${extension}`);
+    setNewFileError("");
+    setSaveAsOpen(true);
+  }
+
+  async function saveAsFile(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    if (!activeFile) return;
+    const nextName = saveAsName.trim();
+    if (!isValidWorkspacePath(nextName) || !allowedExtensions.has(extensionOf(nextName))) {
+      setNewFileError("Nama file atau formatnya tidak valid.");
+      return;
+    }
+    if (files.some((file) => file.name.toLowerCase() === nextName.toLowerCase())) {
+      setNewFileError("File dengan nama tersebut sudah ada.");
+      return;
+    }
+    const snapshot = getWorkspaceSnapshot();
+    const activeSnapshot = snapshot.find((file) => file.name === activeFile.name);
+    const nextFiles = [...snapshot, { name: nextName, content: activeSnapshot?.content ?? activeFile.content }];
+    setFiles(nextFiles);
+    setActiveName(nextName);
+    setOpenTabs((current) => current.includes(nextName) ? current : [...current, nextName]);
+    setSaveAsOpen(false);
+    setNewFileError("");
+    setIsDirty(true);
+    await saveWorkspace(nextFiles);
+  }
+
   function createFile(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
     const name = newFileName.trim();
@@ -599,9 +660,10 @@ export default function CodeStudio() {
     }
     setIsDirty(true);
     const newFolders = parentFolderPaths(filePath);
+    const nextFiles = [...files, { name: filePath, content: defaultFileContent(filePath) }].slice(0, maxWorkspaceFiles);
     setFolders((current) => Array.from(new Set([...current, ...newFolders])));
     setExpandedFolders((current) => new Set([...current, ...newFolders]));
-    setFiles((current) => [...current, { name: filePath, content: defaultFileContent(filePath) }]);
+    setFiles(nextFiles);
     setActiveName(filePath);
     setOpenTabs((current) => current.includes(filePath) ? current : [...current, filePath]);
     setActivePanel("editor");
@@ -661,11 +723,9 @@ export default function CodeStudio() {
     }
 
     if (importedFiles.length) {
-      setFiles((current) => {
-        const currentNames = new Set(current.map((file) => file.name.toLowerCase()));
-        const additions = importedFiles.filter((file) => !currentNames.has(file.name.toLowerCase()));
-        return [...current, ...additions].slice(0, maxWorkspaceFiles);
-      });
+      const currentNames = new Set(files.map((file) => file.name.toLowerCase()));
+      const additions = importedFiles.filter((file) => !currentNames.has(file.name.toLowerCase()));
+      setFiles([...files, ...additions].slice(0, maxWorkspaceFiles));
       setActiveName(importedFiles[0].name);
       setOpenTabs((current) => Array.from(new Set([...current, ...importedFiles.map((file) => file.name)])));
       setActivePanel("editor");
@@ -749,14 +809,26 @@ export default function CodeStudio() {
     if (activeName === name) setActiveName(nextActiveName);
   }
 
-  function closeFileTab(name: string) {
+  function performCloseFileTab(name: string) {
     const tabIndex = openTabs.indexOf(name);
     const remainingTabs = openTabs.filter((tab) => tab !== name);
     setOpenTabs(remainingTabs);
     if (activeName === name) setActiveName(remainingTabs[tabIndex] ?? remainingTabs[tabIndex - 1] ?? "");
   }
 
+  function closeFileTab(name: string) {
+    if (isDirty) {
+      setPendingTabAction({ kind: "close", name });
+      return;
+    }
+    performCloseFileTab(name);
+  }
+
   function selectFile(name: string) {
+    if (isDirty && name !== activeName) {
+      setPendingTabAction({ kind: "select", name });
+      return;
+    }
     setActiveFolder(parentFolderPaths(name).at(-1) ?? "");
     setActiveName(name);
     setOpenTabs((current) => current.includes(name) ? current : [...current, name]);
@@ -782,13 +854,19 @@ export default function CodeStudio() {
     setNewFolderOpen((open) => !open);
   }
 
-  async function saveWorkspace() {
+  async function saveWorkspace(workspaceFiles?: WorkspaceFile[]) {
+    if (isSavingWorkspace) return false;
+    const snapshot = workspaceFiles ?? getWorkspaceSnapshot();
+    if (snapshot !== files) setFiles(snapshot);
+    setIsSavingWorkspace(true);
     try {
-      localStorage.setItem("courseup-code-workspace", JSON.stringify({ files, folders }));
+      localStorage.setItem("courseup-code-workspace", JSON.stringify({ files: snapshot, folders }));
+      setSavedFiles(snapshot);
       if (!cloudSyncEnabled) {
         setSyncState("local");
         setSyncMessage("Tersimpan di perangkat ini");
         setIsDirty(false);
+        setIsSavingWorkspace(false);
         return true;
       }
       setSyncState("saving");
@@ -796,16 +874,18 @@ export default function CodeStudio() {
       await apiRequest("/api/v1/code-workspace", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ files, folders }),
+        body: JSON.stringify({ files: snapshot, folders }),
       });
       setSyncState("saved");
       setSyncMessage("Semua perubahan tersinkron");
       setIsDirty(false);
+      setIsSavingWorkspace(false);
       return true;
     } catch {
       setSyncState("error");
       setSyncMessage("Cloud belum tersedia; perubahan belum tersinkron");
       setIsDirty(true);
+      setIsSavingWorkspace(false);
       return false;
     }
   }
@@ -1021,6 +1101,7 @@ export default function CodeStudio() {
       <div className="code-top-actions">
         <span className={`code-sync-state is-${isDirty ? "saving" : syncState}`} title={isDirty ? "Perubahan belum tersimpan" : syncMessage}><span className="code-sync-dot" />{isDirty ? "Belum disimpan" : syncState === "loading" ? "Memuat" : syncState === "saving" ? "Menyimpan" : syncState === "saved" ? "Tersimpan" : syncState === "local" ? "Lokal" : "Offline"}</span>
         <button type="button" className="code-save-button" aria-label="Simpan workspace" onClick={() => void saveWorkspace()} title="Simpan workspace"><Save size={14} /><span>Simpan</span></button>
+        <button type="button" className="code-save-as-button" aria-label="Simpan sebagai" onClick={openSaveAs} title="Simpan sebagai"><Save size={14} /><span>Simpan sebagai</span></button>
         <button type="button" className="code-ai-button" aria-label="Minta bantuan AI" onClick={openAiPanel} title="Minta bantuan AI"><Sparkles size={14} /><span>Tanya AI</span></button>
         <button className="code-run-button" ref={runButtonRef} type="button" aria-label={nativeMode ? "Buka terminal" : "Jalankan project"} onClick={() => nativeMode ? terminalInputRef.current?.focus() : void runCode()}><Play size={14} fill="currentColor" /><span>{nativeMode ? "Terminal" : "Run"}</span>{!nativeMode && <kbd>Ctrl ↵</kbd>}</button>
       </div>
@@ -1030,9 +1111,9 @@ export default function CodeStudio() {
       <button type="button" role="menuitem" onClick={() => { setNewFileOpen(true); setActivePanel("explorer"); setMobileMenuOpen(false); }}><FilePlus2 size={15} /><span>Berkas baru</span></button>
       <button type="button" role="menuitem" disabled={!ready || isImportingFiles} onClick={() => { setMobileMenuOpen(false); localFileInputRef.current?.click(); }}><Upload size={15} /><span>Import dari perangkat</span></button>
       <button type="button" role="menuitem" onClick={() => { void saveWorkspace(); setMobileMenuOpen(false); }}><Save size={15} /><span>Simpan</span></button>
-      <button type="button" role="menuitem" onClick={() => { setNewFileOpen(true); setActivePanel("explorer"); setMobileMenuOpen(false); }}><Save size={15} /><span>Simpan sebagai</span></button>
+      <button type="button" role="menuitem" onClick={() => { openSaveAs(); setMobileMenuOpen(false); }}><Save size={15} /><span>Simpan sebagai</span></button>
       <button type="button" role="menuitem" onClick={() => setActivePanel("explorer")}><Folder size={15} /><span>Berkas</span></button>
-      <button type="button" role="menuitem" className="code-mobile-menu-divider" onClick={() => setActivePanel("editor")}><X size={15} /><span>Tutup berkas</span></button>
+      <button type="button" role="menuitem" className="code-mobile-menu-divider" onClick={() => { setMobileMenuOpen(false); closeFileTab(activeName); }}><X size={15} /><span>Tutup berkas</span></button>
       <button type="button" role="menuitem" onClick={() => { setMobileMenuOpen(false); setActivePanel("explorer"); }}><FolderOpen size={15} /><span>Buka yang baru-baru ini</span></button>
       <button type="button" role="menuitem" onClick={() => { setMobileSearchOpen(true); setMobileMenuOpen(false); }}><Search size={15} /><span>Temukan berkas</span></button>
       <button type="button" role="menuitem" onClick={() => { setActivePanel("preview"); setMobileMenuOpen(false); }}><Code2 size={15} /><span>Konsol</span></button>
@@ -1061,9 +1142,9 @@ export default function CodeStudio() {
         <input ref={localFileInputRef} type="file" hidden multiple accept=".html,.htm,.css,.js,.mjs,.cjs,.jsx,.ts,.tsx,.php,.json" onChange={importLocalFiles} />
         <div className="code-explorer-actions">
           <button type="button" aria-label="Import file dari perangkat" title={isImportingFiles ? "Mengimpor file" : "Import file dari perangkat"} disabled={!ready || isImportingFiles} onClick={() => localFileInputRef.current?.click()}><Upload size={15} /></button>
-          <button type="button" aria-label="File baru" onClick={() => { setNewFileOpen((open) => !open); setNewFolderOpen(false); setNewFileError(""); }}><FilePlus2 size={15} /></button>
-          <button type="button" aria-label="Folder baru" onClick={toggleFolderDialog}><FolderPlus size={15} /></button>
-          <button type="button" aria-label="Simpan semua" onClick={() => void saveWorkspace()}><Save size={14} /></button>
+          <button type="button" aria-label="File baru" title="File baru" onClick={() => { setNewFileOpen((open) => !open); setNewFolderOpen(false); setNewFileError(""); }}><FilePlus2 size={15} /></button>
+          <button type="button" aria-label="Folder baru" title="Folder baru" onClick={toggleFolderDialog}><FolderPlus size={15} /></button>
+          <button type="button" aria-label="Simpan semua" title={isSavingWorkspace ? "Menyimpan semua file" : "Simpan semua"} disabled={isSavingWorkspace} onClick={() => void saveWorkspace()}><Save size={14} /></button>
         </div>
         <label className="code-explorer-search"><Search size={13} /><input value={explorerSearch} placeholder="Cari file atau folder" onChange={(event) => setExplorerSearch(event.target.value)} /><kbd>⌘ P</kbd></label>
         {newFileOpen && <form className="code-explorer-form" onSubmit={createFile}>
@@ -1175,7 +1256,11 @@ export default function CodeStudio() {
 
     {renameDialogOpen && <div className="code-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setRenameDialogOpen(false); }}><form className="code-dialog" role="dialog" aria-modal="true" aria-labelledby="code-rename-title" onSubmit={renameActiveFile}><button type="button" className="code-dialog-close" aria-label="Tutup" onClick={() => setRenameDialogOpen(false)}><X size={16} /></button><span className="code-dialog-icon"><FileText size={19} /></span><h2 id="code-rename-title">Ubah nama file</h2><p>Masukkan nama lengkap file, termasuk folder jika perlu.</p><label className="code-dialog-file-name"><span>Nama file</span><input value={renameName} onChange={(event) => { setRenameName(event.target.value); setNewFileError(""); }} autoFocus onKeyDown={(event) => { if (event.key === "Escape") setRenameDialogOpen(false); }} /></label>{newFileError && <small className="code-dialog-error" role="alert">{newFileError}</small>}<div><button type="button" className="code-dialog-secondary" onClick={() => setRenameDialogOpen(false)}>Batal</button><button type="submit" className="code-dialog-primary">Simpan nama</button></div></form></div>}
 
-    {exitDialogOpen && <div className="code-dialog-backdrop" role="presentation"><section className="code-dialog" role="dialog" aria-modal="true" aria-labelledby="code-exit-title"><span className="code-dialog-icon"><CircleAlert size={19} /></span><h2 id="code-exit-title">Perubahan belum tersimpan</h2><p>Keluar sekarang tanpa menyimpan perubahan terakhir?</p><div><button type="button" className="code-dialog-secondary" onClick={() => setExitDialogOpen(false)}>Kembali ke editor</button><button type="button" className="code-dialog-danger" onClick={() => leaveEditor(true)}>Keluar tanpa simpan</button><button type="button" className="code-dialog-primary" onClick={async () => { if (await saveWorkspace()) leaveEditor(true); }}>Simpan & keluar</button></div></section></div>}
+    {saveAsOpen && <div className="code-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSaveAsOpen(false); }}><form className="code-dialog" role="dialog" aria-modal="true" aria-labelledby="code-save-as-title" onSubmit={saveAsFile}><button type="button" className="code-dialog-close" aria-label="Tutup" onClick={() => setSaveAsOpen(false)}><X size={16} /></button><span className="code-dialog-icon"><Save size={19} /></span><h2 id="code-save-as-title">Simpan sebagai</h2><p>Buat salinan file aktif di workspace LMS.</p><label className="code-dialog-file-name"><span>Nama file baru</span><input value={saveAsName} onChange={(event) => { setSaveAsName(event.target.value); setNewFileError(""); }} autoFocus onKeyDown={(event) => { if (event.key === "Escape") setSaveAsOpen(false); }} /></label>{newFileError && <small className="code-dialog-error" role="alert">{newFileError}</small>}<div><button type="button" className="code-dialog-secondary" onClick={() => setSaveAsOpen(false)}>Batal</button><button type="submit" className="code-dialog-primary">Simpan sebagai</button></div></form></div>}
+
+    {pendingTabAction && <div className="code-dialog-backdrop" role="presentation"><section className="code-dialog" role="dialog" aria-modal="true" aria-labelledby="code-unsaved-title"><span className="code-dialog-icon"><CircleAlert size={19} /></span><h2 id="code-unsaved-title">Perubahan belum tersimpan</h2><p>Simpan sebelum melanjutkan?</p><div><button type="button" className="code-dialog-secondary" onClick={() => setPendingTabAction(null)}>Batal</button><button type="button" className="code-dialog-danger" onClick={() => { const action = pendingTabAction; setPendingTabAction(null); setFiles(savedFiles); setIsDirty(false); if (action.kind === "close") performCloseFileTab(action.name); else { setActiveFolder(parentFolderPaths(action.name).at(-1) ?? ""); setActiveName(action.name); setOpenTabs((current) => current.includes(action.name) ? current : [...current, action.name]); setActivePanel("editor"); } }}>Buang perubahan</button><button type="button" className="code-dialog-primary" onClick={async () => { const action = pendingTabAction; if (!await saveWorkspace()) return; setPendingTabAction(null); if (action.kind === "close") performCloseFileTab(action.name); else { setActiveFolder(parentFolderPaths(action.name).at(-1) ?? ""); setActiveName(action.name); setOpenTabs((current) => current.includes(action.name) ? current : [...current, action.name]); setActivePanel("editor"); } }}>Simpan</button></div></section></div>}
+
+    {exitDialogOpen && <div className="code-dialog-backdrop" role="presentation"><section className="code-dialog" role="dialog" aria-modal="true" aria-labelledby="code-exit-title"><span className="code-dialog-icon"><CircleAlert size={19} /></span><h2 id="code-exit-title">Perubahan belum tersimpan</h2><p>Keluar sekarang tanpa menyimpan perubahan terakhir?</p><div><button type="button" className="code-dialog-secondary" onClick={() => setExitDialogOpen(false)}>Batal</button><button type="button" className="code-dialog-danger" onClick={() => { setFiles(savedFiles); setIsDirty(false); leaveEditor(true); }}>Buang perubahan</button><button type="button" className="code-dialog-primary" onClick={async () => { if (await saveWorkspace()) leaveEditor(true); }}>Simpan</button></div></section></div>}
 
   </section>;
 }

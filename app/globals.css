@@ -895,7 +895,8 @@ body:has(.code-route-shell) { min-height: 100dvh; overflow: hidden; }
 .code-exit-button:hover { border-color: #79d8a8; color: #edfff3; background: #233a33; }
 .code-project-name { padding-left: 12px; border-left: 1px solid #3b4a4d; color: #8fa39e; font-size: 10px; }
 .code-top-actions { gap: 8px; }
-.code-save-button, .code-ai-button { display: inline-flex; min-height: 31px; padding: 0 9px; align-items: center; gap: 6px; border: 1px solid #3b4c4f; border-radius: 4px; color: #bdcbc5; background: #1a272b; font-size: 10px; }
+.code-save-button, .code-save-as-button, .code-ai-button { display: inline-flex; min-height: 31px; padding: 0 9px; align-items: center; gap: 6px; border: 1px solid #3b4c4f; border-radius: 4px; color: #bdcbc5; background: #1a272b; font-size: 10px; }
+.code-save-as-button:hover { border-color: #7cdda7; color: #e6fff0; }
 .code-save-button:hover { border-color: #7cdda7; color: #e6fff0; }
 .code-ai-button { border-color: #735c3b; color: #efd49b; background: #2a2924; }
 .code-ai-button:hover { border-color: #d9b967; color: #fff0c5; background: #373126; }
@@ -970,8 +971,8 @@ body:has(.code-route-shell) { min-height: 100dvh; overflow: hidden; }
 .code-preview-toolbar { min-height: 36px; }
 .code-preview-title { display: inline-flex; min-height: 100%; align-items: center; gap: 7px; color: #d9e8df; font-size: 10px; }
 .code-preview-stage { min-height: 0; }
-.code-dialog-backdrop { position: fixed; inset: 0; z-index: 200; display: grid; padding: 18px; place-items: center; background: #071014bd; backdrop-filter: blur(4px); }
-.code-dialog { position: relative; width: min(430px, 100%); padding: 22px; border: 1px solid #405456; border-radius: 6px; color: #eaf2ed; background: #172327; box-shadow: 0 20px 70px #0008; }
+.code-dialog-backdrop { position: fixed; inset: 0; z-index: 200; display: grid; padding: 18px; place-items: center; overflow-y: auto; overscroll-behavior: contain; background: #071014bd; backdrop-filter: blur(4px); }
+.code-dialog { position: relative; width: min(430px, 100%); max-height: calc(100dvh - 36px); overflow-y: auto; padding: 22px; border: 1px solid #405456; border-radius: 6px; color: #eaf2ed; background: #172327; box-shadow: 0 20px 70px #0008; }
 .code-dialog-icon { display: grid; width: 36px; height: 36px; place-items: center; border: 1px solid #685f44; border-radius: 4px; color: #e3c678; background: #292820; }
 .code-dialog-icon.is-ai { border-color: #685c43; color: #efd390; background: #2a2923; }
 .code-dialog h2 { margin: 13px 0 0; font: 700 17px var(--font-display); }
@@ -1050,6 +1051,12 @@ body:has(.code-route-shell) { min-height: 100dvh; overflow: hidden; }
 .code-live-indicator.is-dirty { background: #e7bd69; box-shadow: 0 0 9px #e7bd694d; }
 
 @media (max-width: 800px) {
+  .code-save-as-button { display: none; }
+  .code-dialog-backdrop { align-items: end; padding: 12px; }
+  .code-dialog { width: 100%; max-height: calc(100dvh - 24px); padding: 18px 16px; border-radius: 8px 8px 4px 4px; }
+  .code-dialog > div:last-child { display: grid; grid-template-columns: 1fr; }
+  .code-dialog > div:last-child button { width: 100%; min-height: 44px; justify-content: center; font-size: 12px; }
+  .code-dialog-file-name input { min-height: 44px; font-size: 16px; }
   .code-route-shell { z-index: 100; }
   .code-studio { background: #1e1e1e; }
   .code-topbar { min-height: 44px; padding: 0 7px; gap: 7px; border-bottom-color: #2d2d2d; background: #1e1e1e; }
@@ -3206,9 +3213,13 @@ body { color: var(--ink); background-color: var(--paper); }
     background: var(--surface);
   }
   .code-route-shell .code-explorer-project { min-height: 42px; padding: 0 13px; font-size: 11px; }
-  .code-route-shell .code-explorer-actions { min-height: 46px; }
-  .code-route-shell .code-explorer-actions button { width: 36px; height: 36px; }
+  .code-route-shell .code-explorer-actions { min-height: 52px; padding: 4px 8px; gap: 4px; }
+  .code-route-shell .code-explorer-actions button { width: 44px; height: 44px; }
   .code-route-shell .code-explorer-search { min-height: 42px; }
+  .code-route-shell .code-explorer-form { margin: 0 8px 10px; padding: 10px; }
+  .code-route-shell .code-explorer-form label { font-size: 12px; }
+  .code-route-shell .code-explorer-form input { height: 44px; font-size: 16px; }
+  .code-route-shell .code-explorer-form small { font-size: 10px; }
   .code-route-shell .code-explorer-row { height: 40px; }
   .code-route-shell .code-folder-row,
   .code-route-shell .code-file-row > button { font-size: 13px; }
