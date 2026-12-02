@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import CodeStudioShell from "@/components/code-studio-shell";
 
 export const metadata: Metadata = {
 	title: "Code Editor",
@@ -7,5 +6,5 @@ export const metadata: Metadata = {
 };
 
 export default function CodePage() {
-	return <CodeStudioShell />;
+	return null;
 }
