@@ -1,6 +1,6 @@
 "use client";
 
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { Suspense, useEffect, useState, type ReactNode } from "react";
 import Image from "next/image";
@@ -21,7 +21,6 @@ const studentNavigationItems = [
 
 export default function SiteShell({ children }: { children: ReactNode }) {
   const pathname = usePathname() || "/";
-  const router = useRouter();
   const [user, setUser] = useState<SessionUser | null>(null);
   const authPage = pathname === "/login" || pathname === "/register";
   const practicePage = pathname === "/latihan" || pathname.startsWith("/latihan/");
@@ -41,7 +40,7 @@ export default function SiteShell({ children }: { children: ReactNode }) {
   async function logout() {
     await apiRequest("/api/v1/auth/logout", { method: "POST" });
     setUser(null);
-    router.push("/login");
+    window.location.replace("/login");
   }
 
   if (pathname === "/admin" || pathname.startsWith("/admin/")) return children;

@@ -23,7 +23,13 @@ export default function LoginPage() {
     setError("");
     try {
       const result = await apiRequest<{ user: User }>("/api/v1/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...fields, remember: fields.remember === "on" }) });
-      router.push(result.user.role === "admin" ? "/admin" : "/");
+      const requestedPath = new URLSearchParams(window.location.search).get("next");
+      let nextPath: string | null = null;
+      if (requestedPath?.startsWith("/") && !requestedPath.startsWith("//")) {
+        const url = new URL(requestedPath, window.location.origin);
+        if (url.origin === window.location.origin) nextPath = `${url.pathname}${url.search}${url.hash}`;
+      }
+      router.push(nextPath ?? (result.user.role === "admin" ? "/admin" : "/"));
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Gagal masuk.");
     } finally {

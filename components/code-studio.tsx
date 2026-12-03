@@ -18,25 +18,34 @@ import "codemirror/mode/markdown/markdown";
 import "codemirror/mode/python/python";
 import "codemirror/mode/clike/clike";
 import "codemirror/mode/sql/sql";
-import { ArrowLeft, Bot, Braces, Check, ChevronDown, ChevronRight, CircleAlert, Code2, FileCode2, FileJson2, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, GripVertical, Monitor, PanelRight, Pencil, Play, Save, Search, Send, Smartphone, Sparkles, Terminal, Trash2, Upload, UserRound, X } from "lucide-react";
+import { ArrowLeft, Bot, Braces, Check, ChevronDown, ChevronRight, CircleAlert, Code2, Copy, FileCode2, FileJson2, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, FolderUp, GripVertical, Monitor, PanelRight, Pencil, Play, Save, Search, Send, Settings2, ShieldCheck, Smartphone, Sparkles, Square, Trash2, Upload, UserRound, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent as ReactDragEvent, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { apiRequest } from "@/lib/browser-api";
+import type { PHPWasmWorkerMessage } from "./php-wasm-runner.worker";
 
 type WorkspaceFile = { name: string; content: string };
+type CodeSearchMatch = { fileName: string; line: number; column: number; preview: string };
 type OutputLine = { id: number; level: "info" | "error" | "log"; text: string };
 type SyncState = "loading" | "saving" | "saved" | "local" | "error";
-type PreviewSize = "desktop" | "mobile" | "iphone" | "pixel";
-type PreviewKind = "web" | "php" | "native";
+type PreviewSize = "desktop" | "mobile" | "iphone" | "samsung";
+type PreviewKind = "web" | "php" | "native" | "node" | "python";
 type ExplorerItem = { kind: "file" | "folder"; path: string };
 type ExplorerNode = { kind: "folder"; name: string; path: string; children: ExplorerNode[] } | { kind: "file"; name: string; path: string; file: WorkspaceFile };
 type AiModelOption = { id: string; label: string; provider: "groq" | "custom"; model: string };
-type AiChange = { name: string; content: string };
-type AiMessage = { id: number; role: "user" | "assistant"; markdown: string; changes?: AiChange[]; applied?: boolean };
+type AiMode = "code" | "ask" | "plan";
+type AiOutputLimit = "low" | "medium" | "hard";
+type AiPermissionMode = "ask" | "allow-all";
+type AiChange = { name: string; content: string; operation?: "create" | "update" };
+type AiProviderSettings = { endpoint: string; apiKey: string; model: string; label: string };
+type AiMessage = { id: number; role: "user" | "assistant"; markdown: string; changes?: AiChange[]; folders?: string[]; applied?: boolean; assistantName?: string };
 
-const allowedExtensions = new Set(["html", "htm", "css", "js", "mjs", "cjs", "jsx", "ts", "tsx", "php", "json"]);
+const allowedExtensions = new Set(["html", "htm", "css", "js", "mjs", "cjs", "jsx", "ts", "tsx", "php", "py", "json"]);
+const codeEditorDocsHref = "/help-center";
 const maxWorkspaceFileBytes = 1024 * 1024;
 const maxWorkspaceBytes = 20 * 1024 * 1024;
 const maxWorkspaceFiles = 50;
+const aiProviderSettingsKey = "courseup-ai-provider-settings";
+const aiProviderKeySessionKey = "courseup-ai-provider-key";
 
 function extensionOf(name: string) {
   return name.split(".").at(-1)?.toLowerCase() ?? "";
@@ -88,7 +97,8 @@ function fileTypeIcon(name: string) {
       : ["js", "mjs", "cjs"].includes(extension) ? "#e8ce72"
         : ["ts", "tsx"].includes(extension) ? "#6ca7ee"
           : extension === "php" ? "#aa9be7"
-            : extension === "json" ? "#d4b36b" : "#9aa9b4";
+            : extension === "py" ? "#5b9bd5"
+              : extension === "json" ? "#d4b36b" : "#9aa9b4";
   if (extension === "json") return <FileJson2 size={14} color={color} />;
   if (["html", "htm", "jsx", "tsx"].includes(extension)) return <Code2 size={14} color={color} />;
   if (extension === "css") return <Braces size={14} color={color} />;
@@ -97,6 +107,10 @@ function fileTypeIcon(name: string) {
 
 function isValidWorkspacePath(path: string) {
   return path.length <= 160 && path.split("/").every((segment) => /^[a-zA-Z0-9_-][a-zA-Z0-9._ -]{0,79}$/.test(segment) && !segment.includes(".."));
+}
+
+function isValidAiWorkspacePath(path: string) {
+  return path.length <= 160 && path.split("/").every((segment) => /^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,79}$/.test(segment) && !segment.includes(".."));
 }
 
 function parentFolderPaths(path: string) {
@@ -166,42 +180,138 @@ function safeInlineCode(code: string) {
   return code.replace(/<\/script/gi, "<\\/script").replace(/<\/style/gi, "<\\/style");
 }
 
-function createWebDocument(files: WorkspaceFile[], activeName: string) {
-  const isHtmlFile = (file: WorkspaceFile) => ["html", "htm"].includes(extensionOf(file.name));
-  const htmlFile = files.find((file) => file.name === activeName && isHtmlFile(file))
-    ?? files.find((file) => file.name.toLowerCase() === "index.html")
-    ?? files.find((file) => file.name.split("/").at(-1)?.toLowerCase() === "index.html")
-    ?? files.find(isHtmlFile);
-  const page = htmlFile?.content ?? "<main><h1>Halaman baru</h1><p>Mulai menulis HTML.</p></main>";
-  const projectFiles = htmlFile && htmlFile.name.includes("/")
-    ? files.filter((file) => file.name.startsWith(`${htmlFile.name.slice(0, htmlFile.name.lastIndexOf("/"))}/`))
-    : files;
-  const cssText = projectFiles.filter((file) => extensionOf(file.name) === "css").map((file) => file.content).join("\n");
-  const jsText = projectFiles.filter((file) => ["js", "mjs", "cjs"].includes(extensionOf(file.name))).map((file) => file.content).join("\n");
-  const bridge = `(() => { const send = (level, args) => parent.postMessage({ type: 'code-output', level, text: args.map((value) => { try { return typeof value === 'string' ? value : JSON.stringify(value); } catch { return String(value); } }).join(' ') }, '*'); ['log', 'info', 'warn', 'error'].forEach((level) => { const original = console[level]; console[level] = (...args) => { send(level === 'error' ? 'error' : 'log', args); original.apply(console, args); }; }); window.onerror = (message, source, line, column) => send('error', [message + ' (' + line + ':' + column + ')']); })();`;
-  const script = jsText ? `<script>${safeInlineCode(jsText)}<\/script>` : "";
-  const security = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"><style>${safeInlineCode(cssText)}</style><script>${bridge}<\/script>`;
-  let document = page;
+function isNodeConsoleOnlyScript(source: string) {
+  const statements = source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split(/;(?=\s*console\.)|\r?\n/)
+    .map((statement) => statement.trim())
+    .filter((statement) => statement && !statement.startsWith("//"));
+  return statements.length > 0 && statements.every((statement) => /^console\.(?:log|info|warn|error|debug)\s*\(.*\)\s*;?$/.test(statement));
+}
+
+function createWebDocument(files: WorkspaceFile[], activeName: string, notifyRunComplete = false) {
+  const activeFile = files.find((file) => file.name === activeName);
+  if (!activeFile) throw new Error("File yang dipilih tidak ditemukan di workspace.");
+
+  const isHtmlFile = ["html", "htm"].includes(extensionOf(activeName));
+  const page = isHtmlFile ? activeFile.content : "<!doctype html><html><head></head><body></body></html>";
+  const fileDirectory = activeName.includes("/") ? activeName.slice(0, activeName.lastIndexOf("/")) : "";
+  const resolveLocalFile = (source: string) => {
+    if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(source)) return undefined;
+    let decodedSource = source.split(/[?#]/, 1)[0];
+    try {
+      decodedSource = decodeURIComponent(decodedSource);
+    } catch {
+      return undefined;
+    }
+    const segments = decodedSource.startsWith("/") ? [] : fileDirectory.split("/").filter(Boolean);
+    for (const segment of decodedSource.split("/")) {
+      if (!segment || segment === ".") continue;
+      if (segment === "..") {
+        if (!segments.length) return undefined;
+        segments.pop();
+      } else {
+        segments.push(segment);
+      }
+    }
+    return files.find((file) => file.name === segments.join("/"));
+  };
+  const withLocalStyles = isHtmlFile ? page.replace(/<link\b[^>]*>/gi, (tag) => {
+    if (!/\brel\s*=\s*(["'])stylesheet\1/i.test(tag)) return tag;
+    const href = tag.match(/\bhref\s*=\s*(["'])(.*?)\1/i)?.[2];
+    const stylesheet = href ? resolveLocalFile(href) : undefined;
+    if (!stylesheet || extensionOf(stylesheet.name) !== "css") return tag;
+    const media = tag.match(/\bmedia\s*=\s*(["'])(.*?)\1/i)?.[2];
+    return `<style${media ? ` media="${media.replace(/"/g, "&quot;")}"` : ""}>${safeInlineCode(stylesheet.content)}</style>`;
+  }) : page;
+  const pageWithScripts = isHtmlFile ? withLocalStyles.replace(/<script\b([^>]*?)\bsrc\s*=\s*(["'])(.*?)\2([^>]*)>\s*<\/script\s*>/gi, (tag, before, _quote, source, after) => {
+    const scriptFile = resolveLocalFile(source);
+    if (!scriptFile || !["js", "mjs", "cjs"].includes(extensionOf(scriptFile.name))) return tag;
+    return `<script${before}${after}>${safeInlineCode(scriptFile.content)}<\/script>`;
+  }) : withLocalStyles;
+  const selectedScript = ["js", "mjs", "cjs"].includes(extensionOf(activeName)) ? activeFile.content : "";
+  const bridge = `(() => { const send = (level, args) => parent.postMessage({ type: 'code-output', level, text: args.map((value) => { try { return typeof value === 'string' ? value : JSON.stringify(value); } catch { return String(value); } }).join(' ') }, '*'); ['log', 'info', 'warn', 'error'].forEach((level) => { const original = console[level]; console[level] = (...args) => { send(level === 'error' ? 'error' : 'log', args); original.apply(console, args); }; }); window.onerror = (message, source, line, column) => send('error', [message + ' (' + line + ':' + column + ')']); window.addEventListener('unhandledrejection', (event) => send('error', [event.reason instanceof Error ? event.reason.message : String(event.reason)])); })();`;
+  const script = selectedScript ? `<script>${safeInlineCode(selectedScript)}<\/script>` : "";
+  const completionScript = notifyRunComplete ? `<script>queueMicrotask(() => parent.postMessage({ type: 'code-run-complete' }, '*'));<\/script>` : "";
+  const security = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"><script>${bridge}<\/script>`;
+  let document = pageWithScripts;
   if (!/<html(?:\s|>)/i.test(document)) document = `<!doctype html><html><head></head><body>${document}</body></html>`;
   if (/<head(?:\s|>)/i.test(document)) {
     document = document.replace(/<head([^>]*)>/i, `<head$1>${security}`);
   } else {
     document = document.replace(/<html([^>]*)>/i, `<html$1><head>${security}</head>`);
   }
-  if (script) {
-    document = /<\/body>/i.test(document) ? document.replace(/<\/body>/i, `${script}</body>`) : `${document}${script}`;
+  if (script || completionScript) {
+    const executionScripts = `${script}${completionScript}`;
+    document = /<\/body>/i.test(document) ? document.replace(/<\/body>/i, `${executionScripts}</body>`) : `${document}${executionScripts}`;
   }
   return document;
 }
 
-function createNativeDocument(compiledCode: string, device: "iphone" | "pixel") {
+function createReactDocument(compiledCode: string, source: string, platform: "web" | "native", device: "iphone" | "samsung") {
   const safeBundle = JSON.stringify(safeInlineCode(compiledCode));
-  const bridge = `const send = (level, args) => parent.postMessage({ type: 'code-output', level, text: args.map((value) => { try { return typeof value === 'string' ? value : JSON.stringify(value); } catch { return String(value); } }).join(' ') }, '*'); ['log', 'info', 'warn', 'error'].forEach((level) => { const original = console[level]; console[level] = (...args) => { send(level === 'error' ? 'error' : 'log', args); original.apply(console, args); }; }); window.onerror = (message, source, line, column) => send('error', [message + ' (' + line + ':' + column + ')']);`;
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://esm.sh; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"><script type="importmap">{"imports":{"react":"https://esm.sh/react@19.2.8","react-dom":"https://esm.sh/react-dom@19.2.8?external=react","react-dom/client":"https://esm.sh/react-dom@19.2.8/client?external=react","react-native":"https://esm.sh/react-native-web@0.21.3?external=react,react-dom","react-native-web":"https://esm.sh/react-native-web@0.21.3?external=react,react-dom"}}</script><style>html,body,#root{min-height:100%;margin:0}body{font-family:system-ui,sans-serif}</style></head><body><div id="root"></div><script>${bridge}<\/script><script type="module">import React from 'react'; import { createRoot } from 'react-dom/client'; import * as Native from 'react-native'; const compiled = ${safeBundle}; try { const module = { exports: {} }; const requireModule = (name) => name === 'react' ? React : (name === 'react-native' || name === 'react-native-web') ? Native : (() => { throw new Error('Import belum didukung: ' + name); })(); new Function('module', 'exports', 'require', compiled)(module, module.exports, requireModule); const App = module.exports.default || module.exports.App; if (!App) throw new Error('Buat komponen App sebagai export default.'); createRoot(document.getElementById('root')).render(React.createElement(App)); parent.postMessage({type:'code-output',level:'info',text:'Preview React Native Web aktif di frame ${device === "iphone" ? "iPhone 15 Pro" : "Google Pixel 8"}.'},'*'); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); }</script></body></html>`;
+  const libraryNames = [
+    "axios",
+    "@tanstack/react-query",
+    "@react-navigation/native",
+    "lucide-react-native",
+    "react-native-svg",
+  ].filter((name) => source.includes(name));
+  const importMap = JSON.stringify({
+    imports: {
+      react: "https://esm.sh/react@19.2.8",
+      "react-dom": "https://esm.sh/react-dom@19.2.8?external=react",
+      "react-dom/client": "https://esm.sh/react-dom@19.2.8/client?external=react",
+      "react-native": "https://esm.sh/react-native-web@0.21.3?external=react,react-dom",
+      "react-native-web": "https://esm.sh/react-native-web@0.21.3?external=react,react-dom",
+      axios: "https://esm.sh/axios@1.7.9",
+      "@tanstack/react-query": "https://esm.sh/@tanstack/react-query@5?external=react,react-dom",
+      "@react-navigation/native": "https://esm.sh/@react-navigation/native@7?external=react,react-dom,react-native",
+      "lucide-react-native": "https://esm.sh/lucide-react-native@0.468.0?external=react,react-native,react-native-svg",
+      "react-native-svg": "https://esm.sh/react-native-svg@15.8.0?external=react,react-native",
+    },
+  });
+  const bridge = `const send = (level, args) => parent.postMessage({ type: 'code-output', level, text: args.map((value) => { try { return typeof value === 'string' ? value : JSON.stringify(value); } catch { return String(value); } }).join(' ') }, '*'); ['log', 'info', 'warn', 'error'].forEach((level) => { const original = console[level]; console[level] = (...args) => { send(level === 'error' ? 'error' : 'log', args); original.apply(console, args); }; }); window.onerror = (message, source, line, column) => send('error', [message + ' (' + line + ':' + column + ')']); window.addEventListener('unhandledrejection', (event) => send('error', [event.reason instanceof Error ? event.reason.message : String(event.reason)]));`;
+  const deviceName = device === "iphone" ? "iPhone 15 Pro Max" : "Samsung S25 Ultra";
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://esm.sh; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"><script type="importmap">${importMap}</script><style>html,body,#root{min-height:100%;margin:0}body{font-family:system-ui,sans-serif}</style></head><body><div id="root"></div><script>${bridge}<\/script><script type="module">import React from 'react'; import { createRoot } from 'react-dom/client'; import * as Native from 'react-native'; const compiled = ${safeBundle}; const libraryNames = ${JSON.stringify(libraryNames)}; const storageValues = new Map(); const asyncStorage = { getItem: async (key) => storageValues.get(key) ?? null, setItem: async (key, value) => { storageValues.set(key, String(value)); }, removeItem: async (key) => { storageValues.delete(key); }, clear: async () => { storageValues.clear(); } }; try { const importedLibraries = {}; await Promise.all(libraryNames.map(async (name) => { importedLibraries[name] = await import(name); })); const modules = { react: React, 'react-dom': await import('react-dom'), 'react-dom/client': { createRoot }, 'react-native': Native, 'react-native-web': Native, ...importedLibraries, '@react-native-async-storage/async-storage': { __esModule: true, default: asyncStorage }, 'react-native-async-storage/async-storage': { __esModule: true, default: asyncStorage } }; window.React = React; const module = { exports: {} }; const requireModule = (name) => { if (!modules[name]) throw new Error('Import belum didukung: ' + name); return modules[name]; }; new Function('module', 'exports', 'require', 'React', compiled)(module, module.exports, requireModule, React); const App = module.exports.default || module.exports.App; if (!App) throw new Error('Buat komponen App sebagai export default.'); createRoot(document.getElementById('root')).render(React.createElement(App)); parent.postMessage({type:'code-output',level:'info',text:'Preview ${platform === "native" ? `React Native Web di ${deviceName}` : "React web"} aktif.'},'*'); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); }</script></body></html>`;
 }
 
 function createPhpDocument(htmlText: string) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"></head><body>${htmlText}</body></html>`;
+}
+
+function createPythonDocument(source: string) {
+  const pyodideBaseUrl = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
+  const pythonRunnerSource = `import sys, time
+__courseup_deadline = time.monotonic() + 15
+def __courseup_trace(frame, event, arg):
+    if time.monotonic() > __courseup_deadline:
+        raise TimeoutError('Eksekusi Python melewati batas 15 detik.')
+    return __courseup_trace
+sys.settrace(__courseup_trace)
+try:
+    exec(__courseup_source, {'__name__': '__main__'})
+finally:
+    sys.stdout.flush()
+    sys.stderr.flush()
+    sys.settrace(None)`;
+  const runner = safeInlineCode(`(async () => {
+    const send = (level, text) => parent.postMessage({ type: 'code-output', level, text: String(text) }, '*');
+    try {
+      if (typeof loadPyodide !== 'function') throw new Error('Runtime Python gagal dimuat dari CDN.');
+      const pyodide = await loadPyodide({ indexURL: ${JSON.stringify(pyodideBaseUrl)} });
+      pyodide.setStdout({ batched: (text) => send('log', text) });
+      pyodide.setStderr({ batched: (text) => send('error', text) });
+      pyodide.setStdin({ error: true });
+      pyodide.globals.set('__courseup_source', ${JSON.stringify(source)});
+      await pyodide.runPythonAsync(${JSON.stringify(pythonRunnerSource)});
+    } catch (error) {
+      send('error', error instanceof Error ? error.message : String(error));
+    } finally {
+      parent.postMessage({ type: 'code-run-complete' }, '*');
+    }
+  })();`);
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; connect-src https://cdn.jsdelivr.net; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'; object-src 'none'"><script src="${pyodideBaseUrl}pyodide.js"><\/script></head><body><script>${runner}<\/script></body></html>`;
 }
 
 function CodeMirrorEditor({ value, mode, theme, onChange, ariaLabel, editorInstanceRef }: { value: string; mode: string; theme: string; onChange: (value: string) => void; ariaLabel: string; editorInstanceRef: { current: CodeMirror.Editor | null } }) {
@@ -253,6 +363,29 @@ function CodeMirrorEditor({ value, mode, theme, onChange, ariaLabel, editorInsta
 
   useEffect(() => {
     const editor = editorRef.current;
+    const container = editor?.getWrapperElement().parentElement;
+    if (!editor || !container) return;
+
+    let refreshFrame = 0;
+    const refresh = () => {
+      if (refreshFrame) window.cancelAnimationFrame(refreshFrame);
+      refreshFrame = window.requestAnimationFrame(() => {
+        editor.refresh();
+        refreshFrame = 0;
+      });
+    };
+    const observer = new ResizeObserver(refresh);
+    observer.observe(container);
+    refresh();
+
+    return () => {
+      observer.disconnect();
+      if (refreshFrame) window.cancelAnimationFrame(refreshFrame);
+    };
+  }, []);
+
+  useEffect(() => {
+    const editor = editorRef.current;
     if (!editor) return;
     editor.setOption("mode", mode);
     editor.setOption("theme", theme);
@@ -261,29 +394,39 @@ function CodeMirrorEditor({ value, mode, theme, onChange, ariaLabel, editorInsta
 
   useEffect(() => {
     const editor = editorRef.current;
-    if (editor && editor.getValue() !== value) editor.setValue(value);
+    if (editor && editor.getValue() !== value) {
+      editor.setValue(value);
+      editor.refresh();
+    }
   }, [value]);
 
   return <textarea ref={textareaRef} defaultValue={value} aria-label={ariaLabel} />;
 }
 
-export default function CodeStudio() {
+export default function CodeStudio({ userId }: { userId: number }) {
   const router = useRouter();
   const pathname = usePathname();
   const routeSlug = pathname.replace(/\/+$/, "").split("/").at(-1);
-  const rightPanel: "preview" | "ai" | "terminal" | "output" = routeSlug === "ai-agent" ? "ai" : routeSlug === "terminal" ? "terminal" : routeSlug === "output" ? "output" : "preview";
-  const [editorDarkMode, setEditorDarkMode] = useState(false);
+  const isRunRoute = routeSlug === "run";
+  const isOutputRoute = routeSlug === "output";
+  const rightPanel: "preview" | "ai" | "output" | "debugging" = routeSlug === "debugging" ? "debugging" : routeSlug === "ai-agent" ? "ai" : routeSlug === "output" ? "output" : "preview";
+  const [isDesktopViewport, setIsDesktopViewport] = useState(() => typeof window !== "undefined" && window.matchMedia("(min-width: 801px)").matches);
+  const [isExplorerVisible, setIsExplorerVisible] = useState(true);
+  const [explorerWidth, setExplorerWidth] = useState(226);
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
   const [folders, setFolders] = useState<string[]>([]);
   const [activeName, setActiveName] = useState("");
   const [openTabs, setOpenTabs] = useState<string[]>([]);
   const [ready, setReady] = useState(false);
   const [cloudSyncEnabled, setCloudSyncEnabled] = useState(false);
+  const [localWorkspaceKey, setLocalWorkspaceKey] = useState("");
   const [syncState, setSyncState] = useState<SyncState>("loading");
   const [syncMessage, setSyncMessage] = useState("Memuat workspace");
   const [previewSize, setPreviewSize] = useState<PreviewSize>("desktop");
   const [previewDocument, setPreviewDocument] = useState("");
   const [previewKind, setPreviewKind] = useState<PreviewKind | null>(null);
+  const [previewRunId, setPreviewRunId] = useState(0);
+  const [isPreviewPaneHidden, setIsPreviewPaneHidden] = useState(true);
   const [isDirty, setIsDirty] = useState(false);
   const [savedFiles, setSavedFiles] = useState<WorkspaceFile[]>([]);
   const [exitDialogOpen, setExitDialogOpen] = useState(false);
@@ -294,10 +437,26 @@ export default function CodeStudio() {
   const [aiInput, setAiInput] = useState("");
   const [aiModels, setAiModels] = useState<AiModelOption[]>([]);
   const [aiModelId, setAiModelId] = useState("");
+  const [aiMode, setAiMode] = useState<AiMode>("code");
+  const [aiOutputLimit, setAiOutputLimit] = useState<AiOutputLimit>("medium");
+  const [aiPermissionMode, setAiPermissionMode] = useState<AiPermissionMode>("ask");
+  const [pendingAiApproval, setPendingAiApproval] = useState<AiMessage | null>(null);
   const [aiSending, setAiSending] = useState(false);
   const [aiError, setAiError] = useState("");
+  const [aiSettings, setAiSettings] = useState<AiProviderSettings>({ endpoint: "", apiKey: "", model: "", label: "Custom AI" });
+  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [aiModelMenuOpen, setAiModelMenuOpen] = useState(false);
   const [output, setOutput] = useState<OutputLine[]>([]);
-  const [activePanel, setActivePanel] = useState<"explorer" | "editor" | "preview">(() => routeSlug && routeSlug !== "code" ? "preview" : "editor");
+  const [isOutputLoading, setIsOutputLoading] = useState(false);
+  const [isPhpLoading, setIsPhpLoading] = useState(false);
+  const [phpLoadingMessage, setPhpLoadingMessage] = useState("Memuat runtime PHP WebAssembly...");
+  const [activePanel, setActivePanel] = useState<"explorer" | "editor" | "preview">(() => routeSlug && !["code", "welcome"].includes(routeSlug) ? "preview" : "editor");
+  const [runMenuOpen, setRunMenuOpen] = useState(false);
+  const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
+  const [runActionError, setRunActionError] = useState("");
+  const [blockedPreviewUrl, setBlockedPreviewUrl] = useState("");
+  const [previewSessionId, setPreviewSessionId] = useState("");
+  const [problemsCopyStatus, setProblemsCopyStatus] = useState("");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
@@ -319,19 +478,23 @@ export default function CodeStudio() {
   const [draggedItem, setDraggedItem] = useState<ExplorerItem | null>(null);
   const [dropTargetFolder, setDropTargetFolder] = useState<string | null>(null);
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set());
-  const [outputOpen, setOutputOpen] = useState(true);
-  const [terminalHeight, setTerminalHeight] = useState(190);
-  const [terminalCommand, setTerminalCommand] = useState("");
   const [paneRatio, setPaneRatio] = useState(56);
   const [mobileControlActive, setMobileControlActive] = useState(false);
   const [mobileShiftActive, setMobileShiftActive] = useState(false);
   const mobileEditorRef = useRef<CodeMirror.Editor | null>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
   const mobileMoreButtonRef = useRef<HTMLButtonElement>(null);
+  const runStartedRef = useRef(false);
+  const runFileNameRef = useRef("");
+  const removeLegacyWorkspaceOnSaveRef = useRef(false);
   const mainPanesRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLIFrameElement>(null);
+  const phpWasmWorkerRef = useRef<Worker | null>(null);
+  const phpWasmTimeoutRef = useRef<number | null>(null);
   const runButtonRef = useRef<HTMLButtonElement>(null);
-  const terminalInputRef = useRef<HTMLInputElement>(null);
+  const runCodeRef = useRef<(() => void) | null>(null);
+  const addOutputRef = useRef<((text: string, level?: OutputLine["level"]) => void) | null>(null);
+  const reportCodeErrorRef = useRef<((message: string) => void) | null>(null);
   const localFileInputRef = useRef<HTMLInputElement>(null);
   const localFolderInputRef = useRef<HTMLInputElement>(null);
   const setLocalFolderInputRef = useCallback((element: HTMLInputElement | null) => {
@@ -345,21 +508,34 @@ export default function CodeStudio() {
   const nextAiMessageId = useRef(1);
   const aiMessagesEndRef = useRef<HTMLDivElement>(null);
 
+  function stopPhpWasmWorker() {
+    phpWasmWorkerRef.current?.terminate();
+    phpWasmWorkerRef.current = null;
+    if (phpWasmTimeoutRef.current !== null) {
+      window.clearTimeout(phpWasmTimeoutRef.current);
+      phpWasmTimeoutRef.current = null;
+    }
+  }
+
+  useEffect(() => () => {
+    phpWasmWorkerRef.current?.terminate();
+    if (phpWasmTimeoutRef.current !== null) window.clearTimeout(phpWasmTimeoutRef.current);
+  }, []);
+
   useEffect(() => {
     const syncPanelWithHistory = () => {
       const currentSlug = window.location.pathname.replace(/\/+$/, "").split("/").at(-1);
-      setActivePanel(currentSlug && currentSlug !== "code" ? "preview" : "editor");
+      setActivePanel(currentSlug && !["code", "welcome"].includes(currentSlug) ? "preview" : "editor");
     };
     window.addEventListener("popstate", syncPanelWithHistory);
     return () => window.removeEventListener("popstate", syncPanelWithHistory);
   }, []);
 
   useEffect(() => {
-    const syncTheme = () => setEditorDarkMode(document.documentElement.dataset.theme === "dark");
-    syncTheme();
-    const observer = new MutationObserver(syncTheme);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => observer.disconnect();
+    const mediaQuery = window.matchMedia("(min-width: 801px)");
+    const updateViewport = (event: MediaQueryListEvent) => setIsDesktopViewport(event.matches);
+    mediaQuery.addEventListener("change", updateViewport);
+    return () => mediaQuery.removeEventListener("change", updateViewport);
   }, []);
 
   useEffect(() => {
@@ -431,22 +607,106 @@ export default function CodeStudio() {
   }, [mobileControlActive, mobileShiftActive]);
 
   const activeFile = files.find((file) => file.name === activeName);
+  const selectedAiModel = aiModels.find((model) => model.id === aiModelId);
+  const hasWorkspaceFiles = files.length > 0;
+  const hasOpenFile = Boolean(activeFile && openTabs.includes(activeFile.name));
+  const isWelcomeScreen = ready && !hasWorkspaceFiles;
   const activeExtension = activeFile ? extensionOf(activeFile.name) : "";
+  const activeSource = activeFile?.content ?? "";
+  const activeLineCount = activeSource.split(/\r?\n/).length;
+  const isRunSessionForDifferentFile = Boolean(runFileNameRef.current && runFileNameRef.current !== activeName);
+  const isPhpExecutionLoading = isPhpLoading && !isRunSessionForDifferentFile;
+  const canRun = hasOpenFile && ["html", "php", "py", "js", "mjs", "cjs", "jsx", "tsx"].includes(activeExtension);
   const problemLines = output.filter((line) => line.level === "error");
   const searchQuery = explorerSearch.trim().toLowerCase();
-  const searchMatches = useMemo(() => searchQuery
-    ? files.filter((file) => file.name.toLowerCase().includes(searchQuery) || file.content.toLowerCase().includes(searchQuery))
-    : [], [files, searchQuery]);
-  const nativeMode = ["tsx", "jsx"].includes(activeExtension);
+  const searchMatches = useMemo(() => {
+    if (!searchQuery) return [];
+    const matches: CodeSearchMatch[] = [];
+    for (const file of files) {
+      if (file.name.toLowerCase().includes(searchQuery)) {
+        matches.push({ fileName: file.name, line: 0, column: 0, preview: "Nama file cocok" });
+      }
+      const lines = file.content.split(/\r?\n/);
+      for (let lineIndex = 0; lineIndex < lines.length && matches.length < 200; lineIndex += 1) {
+        const line = lines[lineIndex];
+        const lowerLine = line.toLowerCase();
+        let offset = 0;
+        while (matches.length < 200) {
+          const column = lowerLine.indexOf(searchQuery, offset);
+          if (column < 0) break;
+          const start = Math.max(0, column - 32);
+          const end = Math.min(line.length, column + searchQuery.length + 48);
+          matches.push({
+            fileName: file.name,
+            line: lineIndex + 1,
+            column: column + 1,
+            preview: `${start ? "..." : ""}${line.slice(start, end)}${end < line.length ? "..." : ""}`,
+          });
+          offset = column + searchQuery.length;
+        }
+      }
+      if (matches.length >= 200) return matches;
+    }
+    return matches;
+  }, [files, searchQuery]);
+  const searchFileCount = useMemo(() => new Set(searchMatches.map((match) => match.fileName)).size, [searchMatches]);
+  const scriptFile = ["js", "mjs", "cjs", "jsx", "ts", "tsx"].includes(activeExtension);
+  const nativeMode = scriptFile && /(?:from\s*|require\s*\(\s*)["'](?:react-native|react-native-web)["']/.test(activeSource);
+  const reactMode = scriptFile && !nativeMode && (["jsx", "tsx"].includes(activeExtension) || /(?:from\s*|require\s*\(\s*)["']react["']/.test(activeSource) || /<[A-Z][A-Za-z0-9]*(?:\s|\/?>)/.test(activeSource));
   const phpMode = activeExtension === "php";
+  const pythonMode = activeExtension === "py";
+  const nodeConsoleMode = ["js", "mjs", "cjs"].includes(activeExtension) && !nativeMode && !reactMode && isNodeConsoleOnlyScript(activeSource);
   const explorerTree = useMemo(() => buildExplorerTree(files, folders), [files, folders]);
   const filteredExplorerTree = useMemo(() => filterExplorerTree(explorerTree, explorerSearch.trim().toLowerCase()), [explorerTree, explorerSearch]);
 
+  useEffect(() => {
+    if (!ready) return;
+    if (!hasWorkspaceFiles && routeSlug !== "welcome") {
+      router.replace("/code/welcome");
+    } else if (hasWorkspaceFiles && routeSlug === "welcome") {
+      router.replace("/code");
+    }
+  }, [hasWorkspaceFiles, ready, routeSlug, router]);
+
+  useEffect(() => {
+    if (!activeName || !isRunSessionForDifferentFile) return;
+    phpWasmWorkerRef.current?.terminate();
+    phpWasmWorkerRef.current = null;
+    if (phpWasmTimeoutRef.current !== null) {
+      window.clearTimeout(phpWasmTimeoutRef.current);
+      phpWasmTimeoutRef.current = null;
+    }
+    if (["output", "debugging", "run"].includes(routeSlug ?? "") && pathname !== "/code") {
+      router.push("/code");
+    }
+  }, [activeName, isRunSessionForDifferentFile, pathname, routeSlug, router]);
+
   const modeLabel = useMemo(() => {
     if (nativeMode) return "REACT NATIVE WEB";
+    if (reactMode) return "WEBSITE REACT";
     if (phpMode) return "PHP + WEB";
+    if (pythonMode) return "PYTHON";
+    if (nodeConsoleMode) return "NODE.JS";
     return "WEB · HTML / CSS / JS";
-  }, [nativeMode, phpMode]);
+  }, [nativeMode, nodeConsoleMode, phpMode, pythonMode, reactMode]);
+
+  useEffect(() => {
+    if (isRunRoute && isDesktopViewport) {
+      runStartedRef.current = false;
+      router.replace("/code");
+      return;
+    }
+    if (isRunRoute && ready && !canRun) {
+      router.replace(hasWorkspaceFiles ? "/code" : "/code/welcome");
+      runStartedRef.current = false;
+      return;
+    }
+    if (isRunRoute && ready && hasOpenFile && activeFile && canRun && !runStartedRef.current) {
+      runCodeRef.current?.();
+      return;
+    }
+    if (!isRunRoute) runStartedRef.current = false;
+  }, [activeFile, canRun, hasOpenFile, hasWorkspaceFiles, isDesktopViewport, isRunRoute, ready, router]);
 
   function focusCodeEditor(editor: CodeMirror.Editor) {
     editor.getInputField().focus({ preventScroll: true });
@@ -501,14 +761,34 @@ export default function CodeStudio() {
     async function loadWorkspace() {
       let localFiles: WorkspaceFile[] = [];
       let localFolders: string[] = [];
+      let hasLocalWorkspace = false;
+      let hasScopedWorkspace = false;
+      let hasLegacyWorkspaceKey = false;
       try {
-        const saved = localStorage.getItem("courseup-code-workspace");
+        const userWorkspaceKey = `courseup-code-workspace:${userId}`;
+        setLocalWorkspaceKey(userWorkspaceKey);
+
+        const scopedSaved = localStorage.getItem(userWorkspaceKey);
+        const legacySaved = localStorage.getItem("courseup-code-workspace");
+        const saved = scopedSaved ?? legacySaved;
+        hasScopedWorkspace = scopedSaved !== null;
+        hasLegacyWorkspaceKey = legacySaved !== null;
+        if (hasLegacyWorkspaceKey) removeLegacyWorkspaceOnSaveRef.current = true;
         if (saved) {
           const parsed = JSON.parse(saved) as WorkspaceFile[] | { files?: WorkspaceFile[]; folders?: string[] };
-          if (Array.isArray(parsed) && parsed.every((file) => typeof file.name === "string" && typeof file.content === "string")) localFiles = parsed;
+          if (Array.isArray(parsed) && parsed.every((file) => typeof file.name === "string" && typeof file.content === "string")) {
+            localFiles = parsed;
+            hasLocalWorkspace = true;
+          }
           else if (parsed && !Array.isArray(parsed)) {
-            if (Array.isArray(parsed.files) && parsed.files.every((file) => typeof file.name === "string" && typeof file.content === "string")) localFiles = parsed.files;
-            if (Array.isArray(parsed.folders)) localFolders = parsed.folders.filter((folder) => typeof folder === "string");
+            if (Array.isArray(parsed.files) && parsed.files.every((file) => typeof file.name === "string" && typeof file.content === "string")) {
+              localFiles = parsed.files;
+              hasLocalWorkspace = true;
+            }
+            if (Array.isArray(parsed.folders)) {
+              localFolders = parsed.folders.filter((folder) => typeof folder === "string");
+              hasLocalWorkspace = true;
+            }
           }
         }
       } catch { localFiles = []; }
@@ -517,33 +797,31 @@ export default function CodeStudio() {
         const remote = await apiRequest<{ files: WorkspaceFile[]; folders?: string[] }>("/api/v1/code-workspace");
         if (!active) return;
         setCloudSyncEnabled(true);
-        setFolders(remote.folders ?? []);
-        if (remote.files.length) {
-          setFiles(remote.files);
-          setSavedFiles(remote.files);
-          setActiveName(remote.files[0].name);
-          setOpenTabs(remote.files.slice(0, 4).map((file) => file.name));
-          setSyncState("saved");
-          setSyncMessage("Sinkron cloud aktif");
-        } else if (localFiles.length) {
+        const useLocalWorkspace = hasLocalWorkspace && (hasScopedWorkspace || !remote.files.length);
+        if (useLocalWorkspace) {
           setFiles(localFiles);
           setSavedFiles(localFiles);
           setFolders(localFolders);
-          setActiveName(localFiles[0].name);
+          setActiveName(localFiles[0]?.name ?? "");
           setOpenTabs(localFiles.slice(0, 4).map((file) => file.name));
           setSyncState("local");
-          setSyncMessage("Mengirim workspace lokal ke cloud");
+          setSyncMessage(remote.files.length ? "Memulihkan sesi lokal ke cloud" : "Workspace lokal aktif");
         } else {
+          setFiles(remote.files);
+          setSavedFiles(remote.files);
+          setFolders(remote.folders ?? []);
+          setActiveName(remote.files[0]?.name ?? "");
+          setOpenTabs(remote.files.slice(0, 4).map((file) => file.name));
           setSyncState("saved");
-          setSyncMessage("Workspace baru");
+          setSyncMessage(remote.files.length ? "Sinkron cloud aktif" : "Workspace baru");
         }
       } catch (error) {
         if (!active) return;
-        if (localFiles.length) {
+        if (hasLocalWorkspace) {
           setFiles(localFiles);
           setSavedFiles(localFiles);
           setFolders(localFolders);
-          setActiveName(localFiles[0].name);
+          setActiveName(localFiles[0]?.name ?? "");
           setOpenTabs(localFiles.slice(0, 4).map((file) => file.name));
         }
         if ((error as Error & { status?: number }).status === 401) {
@@ -560,12 +838,29 @@ export default function CodeStudio() {
 
     void loadWorkspace();
     return () => { active = false; };
-  }, []);
+  }, [userId]);
 
   useEffect(() => {
     if (!ready) return;
+    let localStatusTimeout: number | null = null;
     try {
-      localStorage.setItem("courseup-code-workspace", JSON.stringify({ files, folders }));
+      if (!localWorkspaceKey) return;
+      localStorage.setItem(localWorkspaceKey, JSON.stringify({ files, folders }));
+      if (removeLegacyWorkspaceOnSaveRef.current) {
+        localStorage.removeItem("courseup-code-workspace");
+        removeLegacyWorkspaceOnSaveRef.current = false;
+      }
+      localStatusTimeout = window.setTimeout(() => {
+        setSavedFiles(files);
+        setIsDirty(false);
+        if (!cloudSyncEnabled) {
+          setSyncState("local");
+          setSyncMessage("Tersimpan di perangkat ini");
+        } else {
+          setSyncState("saving");
+          setSyncMessage("Perubahan aman di perangkat ini; menunggu sinkron cloud");
+        }
+      }, 0);
     } catch {
       const storageError = window.setTimeout(() => {
         setSyncState("error");
@@ -574,7 +869,9 @@ export default function CodeStudio() {
       }, 0);
       return () => window.clearTimeout(storageError);
     }
-    if (!cloudSyncEnabled) return;
+    if (!cloudSyncEnabled) return () => {
+      if (localStatusTimeout !== null) window.clearTimeout(localStatusTimeout);
+    };
     const timeout = window.setTimeout(() => {
       setSyncState("saving");
       setSyncMessage("Menyimpan perubahan");
@@ -593,18 +890,28 @@ export default function CodeStudio() {
           setSyncMessage("Masuk untuk sinkron antarperangkat");
         } else {
           setSyncState("error");
-          setSyncMessage("Cloud belum tersedia; salinan lokal aman");
+          setSyncMessage("Cloud belum tersedia; perubahan aman di perangkat ini");
         }
       });
     }, 900);
-    return () => window.clearTimeout(timeout);
-  }, [files, folders, ready, cloudSyncEnabled]);
+    return () => {
+      window.clearTimeout(timeout);
+      if (localStatusTimeout !== null) window.clearTimeout(localStatusTimeout);
+    };
+  }, [files, folders, localWorkspaceKey, ready, cloudSyncEnabled]);
 
   useEffect(() => {
     function receivePreviewMessage(event: MessageEvent) {
-      if (event.source !== previewRef.current?.contentWindow || !event.data || event.data.type !== "code-output") return;
+      if (event.source !== previewRef.current?.contentWindow || !event.data) return;
+      if (event.data.type === "code-run-complete") {
+        setIsOutputLoading(false);
+        return;
+      }
+      if (event.data.type !== "code-output") return;
       const level = event.data.level === "error" ? "error" : event.data.level === "info" ? "info" : "log";
-      addOutput(String(event.data.text ?? ""), level);
+      const text = String(event.data.text ?? "");
+      if (level === "error") reportCodeErrorRef.current?.(text);
+      else addOutputRef.current?.(text, level);
     }
     window.addEventListener("message", receivePreviewMessage);
     return () => window.removeEventListener("message", receivePreviewMessage);
@@ -640,7 +947,24 @@ export default function CodeStudio() {
     apiRequest<{ models: AiModelOption[] }>("/api/v1/code-workspace/assistant", { cache: "no-store" })
       .then(({ models }) => {
         if (!active) return;
-        setAiModels(models);
+        let settings = { endpoint: "", apiKey: "", model: "", label: "Custom AI" };
+        try {
+          const stored = JSON.parse(localStorage.getItem(aiProviderSettingsKey) ?? "{}") as Partial<AiProviderSettings>;
+          settings = {
+            endpoint: typeof stored.endpoint === "string" ? stored.endpoint : "",
+            apiKey: sessionStorage.getItem(aiProviderKeySessionKey) ?? "",
+            model: typeof stored.model === "string" ? stored.model : "",
+            label: typeof stored.label === "string" && stored.label.trim() ? stored.label : "Custom AI",
+          };
+        } catch {
+          setAiError("Pengaturan AI tidak dapat dimuat dari penyimpanan browser.");
+        }
+        const customModel = settings.endpoint && settings.model
+          ? { id: "custom:user", label: settings.label, provider: "custom" as const, model: settings.model }
+          : null;
+        const availableModels = customModel ? [...models, customModel] : models;
+        setAiSettings(settings);
+        setAiModels(availableModels);
         setAiModelId((current) => models.some((model) => model.id === current) ? current : models[0]?.id || "");
       })
       .catch((error: Error) => { if (active) setAiError(error.message); });
@@ -651,22 +975,70 @@ export default function CodeStudio() {
     aiMessagesEndRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
   }, [aiMessages, aiSending]);
 
-
   function addOutput(text: string, level: OutputLine["level"] = "info") {
     setOutput((current) => [...current.slice(-149), { id: nextLogId.current++, level, text }]);
   }
 
-  function selectNativeDevice(device: "iphone" | "pixel") {
+  function selectNativeDevice(device: "iphone" | "samsung") {
     setPreviewSize(device);
-    const model = device === "iphone" ? "iPhone 15 Pro" : "Google Pixel 8";
+    const model = device === "iphone" ? "iPhone 15 Pro Max" : "Samsung S25 Ultra";
     setOutput((current) => current.map((line) => line.text.startsWith("Preview React Native Web aktif di frame ")
       ? { ...line, text: `Preview React Native Web aktif di frame ${model}.` }
       : line));
   }
 
+  function reportCodeError(message: string) {
+    setIsOutputLoading(false);
+    addOutput(message, "error");
+    setIsPreviewPaneHidden(false);
+    setActivePanel("preview");
+    setProblemsOpen(false);
+    setRunMenuOpen(false);
+    router.push("/code/debugging");
+  }
+
+  function closeRightPanel() {
+    runStartedRef.current = false;
+    stopPhpWasmWorker();
+    setIsPhpLoading(false);
+    setIsOutputLoading(false);
+    setPreviewDocument("");
+    setPreviewKind(null);
+    setIsPreviewPaneHidden(true);
+    setActivePanel("editor");
+    if (pathname !== "/code") router.push("/code");
+  }
+  addOutputRef.current = addOutput;
+  reportCodeErrorRef.current = reportCodeError;
+
+  async function copyProblemDetails() {
+    const details = problemLines.map((line, index) => `Error ${index + 1}\n${line.text}`).join("\n\n");
+    if (!details) {
+      setProblemsCopyStatus("Belum ada detail error untuk disalin.");
+      return;
+    }
+    if (!navigator.clipboard?.writeText) {
+      setProblemsCopyStatus("Clipboard tidak tersedia di browser ini.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(details);
+      setProblemsCopyStatus("Detail error berhasil disalin.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setProblemsCopyStatus(`Gagal menyalin detail error: ${message}`);
+    }
+  }
+
   function updateActiveContent(content: string) {
     if (!activeFile) return;
     setIsDirty(true);
+    if (isDesktopViewport) {
+      runStartedRef.current = false;
+      setIsPreviewPaneHidden(true);
+      setPreviewDocument("");
+      setPreviewKind(null);
+    }
     setFiles((current) => current.map((file) => file.name === activeFile.name ? { ...file, content } : file));
   }
 
@@ -812,7 +1184,6 @@ export default function CodeStudio() {
     const skippedSummary = skippedFiles.length
       ? ` Dilewati: ${skippedFiles.slice(0, 3).join(", ")}${skippedFiles.length > 3 ? `, dan ${skippedFiles.length - 3} file lainnya` : ""}.`
       : "";
-    setOutputOpen(true);
     addOutput(importedFiles.length
       ? `${importedFiles.length} file berhasil diimport.${skippedSummary}`
       : `Tidak ada file yang diimport.${skippedSummary}`, importedFiles.length ? "info" : "error");
@@ -913,7 +1284,8 @@ export default function CodeStudio() {
     event?.preventDefault();
     const name = newFolderName.trim();
     const folderPath = activeFolder && !name.includes("/") ? `${activeFolder}/${name}` : name;
-    if (!isValidWorkspacePath(folderPath) || extensionOf(folderPath) !== folderPath.split("/").at(-1)) {
+    const folderName = folderPath.split("/").at(-1) ?? folderPath;
+    if (!isValidWorkspacePath(folderPath) || extensionOf(folderName) !== folderName) {
       setNewFileError("Nama folder tidak valid.");
       return;
     }
@@ -942,23 +1314,38 @@ export default function CodeStudio() {
         ? file.name === deleteTarget.path
         : isSameOrChildPath(file.name, deleteTarget.path))
       .map((file) => file.name));
-    const remaining = files.filter((file) => !removedNames.has(file.name));
-    if (remaining.length === 0) {
-      setDeleteError("Workspace harus memiliki setidaknya satu file.");
-      return;
+    if (runFileNameRef.current && removedNames.has(runFileNameRef.current)) {
+      stopPhpWasmWorker();
+      setIsPhpLoading(false);
     }
-
+    const remaining = files.filter((file) => !removedNames.has(file.name));
     const remainingTabs = openTabs.filter((tab) => !removedNames.has(tab));
-    const nextActiveName = remainingTabs[0] ?? remaining[0]?.name ?? "";
+    const nextActiveName = remainingTabs.includes(activeName)
+      ? activeName
+      : remainingTabs[0] ?? remaining[0]?.name ?? "";
     setIsDirty(true);
     setFiles(remaining);
-    setOpenTabs(remainingTabs.length || !nextActiveName ? remainingTabs : [nextActiveName]);
-    if (removedNames.has(activeName)) setActiveName(nextActiveName);
+    setOpenTabs(remainingTabs.length ? remainingTabs : nextActiveName ? [nextActiveName] : []);
+    setActiveName(nextActiveName);
     if (deleteTarget.kind === "folder") {
       setFolders((current) => current.filter((folder) => !isSameOrChildPath(folder, deleteTarget.path)));
       setExpandedFolders((current) => new Set(Array.from(current).filter((folder) => !isSameOrChildPath(folder, deleteTarget.path))));
       setActiveFolder((current) => isSameOrChildPath(current, deleteTarget.path) ? parentFolderPaths(deleteTarget.path).at(-1) ?? "" : current);
     }
+    if (!remaining.length) {
+      stopPhpWasmWorker();
+      setIsPhpLoading(false);
+      setFolders([]);
+      setExpandedFolders(new Set());
+      setActiveFolder("");
+      setOutput([]);
+      setIsOutputLoading(false);
+      setPreviewDocument("");
+      setPreviewKind(null);
+      setProblemsOpen(false);
+      setActivePanel("editor");
+    }
+
     setDeleteTarget(null);
     setDeleteError("");
   }
@@ -966,8 +1353,16 @@ export default function CodeStudio() {
   function performCloseFileTab(name: string) {
     const tabIndex = openTabs.indexOf(name);
     const remainingTabs = openTabs.filter((tab) => tab !== name);
-    setOpenTabs(remainingTabs);
-    if (activeName === name) setActiveName(remainingTabs[tabIndex] ?? remainingTabs[tabIndex - 1] ?? "");
+    const activeTabRemains = remainingTabs.includes(activeName);
+    const nextActiveName = activeTabRemains
+      ? activeName
+      : remainingTabs[tabIndex] ?? remainingTabs[tabIndex - 1] ?? files.find((file) => file.name === name)?.name ?? files[0]?.name ?? "";
+    const nextTabs = remainingTabs.length ? remainingTabs : nextActiveName ? [nextActiveName] : [];
+    setOpenTabs(nextTabs);
+    if (!activeTabRemains) setActiveName(nextActiveName);
+    if (!remainingTabs.length) {
+      setActivePanel("editor");
+    }
   }
 
   function closeFileTab(name: string) {
@@ -978,18 +1373,52 @@ export default function CodeStudio() {
     performCloseFileTab(name);
   }
 
-  function selectFile(name: string) {
-    if (isDirty && name !== activeName) {
-      setPendingTabAction({ kind: "select", name });
-      return;
+  function activateFile(name: string) {
+    if (name !== activeName) {
+      if (isPhpLoading) {
+        stopPhpWasmWorker();
+        setIsPhpLoading(false);
+      }
+      const leavingRunFile = Boolean(runFileNameRef.current && runFileNameRef.current === activeName);
+      if (isDesktopViewport || leavingRunFile) {
+        runStartedRef.current = false;
+        if (leavingRunFile) {
+          stopPhpWasmWorker();
+          setIsPhpLoading(false);
+          setOutput([]);
+          setIsOutputLoading(false);
+        }
+        setIsPreviewPaneHidden(true);
+        setPreviewDocument("");
+        setPreviewKind(null);
+      }
     }
     setActiveFolder(parentFolderPaths(name).at(-1) ?? "");
     setActiveName(name);
     setOpenTabs((current) => current.includes(name) ? current : [...current, name]);
     setActivePanel("editor");
-    if (["tsx", "jsx"].includes(extensionOf(name))) {
-      setPreviewSize((current) => current === "pixel" ? "pixel" : "iphone");
+  }
+
+  function selectFile(name: string) {
+    if (isDirty && name !== activeName) {
+      setPendingTabAction({ kind: "select", name });
+      return;
     }
+    activateFile(name);
+  }
+
+  function openCodeSearchMatch(match: CodeSearchMatch) {
+    selectFile(match.fileName);
+    setMobileSearchOpen(false);
+    if (!match.line || (isDirty && match.fileName !== activeName)) return;
+    window.requestAnimationFrame(() => {
+      const editor = mobileEditorRef.current;
+      if (!editor) return;
+      const position = { line: match.line - 1, ch: match.column - 1 };
+      editor.setCursor(position);
+      editor.scrollIntoView(position, 100);
+      focusCodeEditor(editor);
+    });
   }
 
   function toggleFolder(path: string) {
@@ -1016,12 +1445,10 @@ export default function CodeStudio() {
     const targetPath = targetFolder ? `${targetFolder}/${baseName}` : baseName;
     if (sourcePath === targetPath) return;
     if (!isValidWorkspacePath(targetPath)) {
-      setOutputOpen(true);
       addOutput("File tidak dapat dipindahkan: nama atau path folder terlalu panjang.", "error");
       return;
     }
     if (files.some((file) => file.name !== sourcePath && file.name.toLowerCase() === targetPath.toLowerCase())) {
-      setOutputOpen(true);
       addOutput(`File ${baseName} sudah ada di folder ${targetFolder || "utama"}.`, "error");
       return;
     }
@@ -1040,12 +1467,10 @@ export default function CodeStudio() {
     const targetPath = targetFolder ? `${targetFolder}/${baseName}` : baseName;
     if (targetPath === sourcePath) return;
     if (isSameOrChildPath(targetFolder, sourcePath)) {
-      setOutputOpen(true);
       addOutput("Folder tidak dapat dipindahkan ke dalam dirinya sendiri.", "error");
       return;
     }
     if (!isValidWorkspacePath(targetPath)) {
-      setOutputOpen(true);
       addOutput("Folder tidak dapat dipindahkan: nama atau path terlalu panjang.", "error");
       return;
     }
@@ -1059,7 +1484,6 @@ export default function CodeStudio() {
       : path;
     const nextFolderPaths = movingFolders.map(pathAfterMove);
     if (nextFolderPaths.some((path) => remainingFolders.some((folder) => folder.toLowerCase() === path.toLowerCase()))) {
-      setOutputOpen(true);
       addOutput(`Folder ${baseName} sudah ada di tujuan.`, "error");
       return;
     }
@@ -1067,7 +1491,6 @@ export default function CodeStudio() {
     const nextFiles = files.map((file) => isSameOrChildPath(file.name, sourcePath) ? { ...file, name: pathAfterMove(file.name) } : file);
     const nextFileNames = nextFiles.map((file) => file.name.toLowerCase());
     if (new Set(nextFileNames).size !== nextFileNames.length || nextFolderPaths.some((path) => nextFileNames.includes(path.toLowerCase()))) {
-      setOutputOpen(true);
       addOutput("Folder tidak dapat dipindahkan karena nama tujuan sudah digunakan.", "error");
       return;
     }
@@ -1175,21 +1598,38 @@ export default function CodeStudio() {
 
   async function saveWorkspace(workspaceFiles?: WorkspaceFile[]) {
     if (isSavingWorkspace) return false;
+    if (!localWorkspaceKey) {
+      setSyncState("error");
+      setSyncMessage("Sesi akun belum siap; workspace belum tersimpan");
+      return false;
+    }
     const snapshot = workspaceFiles ?? getWorkspaceSnapshot();
     if (snapshot !== files) setFiles(snapshot);
     setIsSavingWorkspace(true);
     try {
-      localStorage.setItem("courseup-code-workspace", JSON.stringify({ files: snapshot, folders }));
-      setSavedFiles(snapshot);
-      if (!cloudSyncEnabled) {
-        setSyncState("local");
-        setSyncMessage("Tersimpan di perangkat ini");
-        setIsDirty(false);
-        setIsSavingWorkspace(false);
-        return true;
+      localStorage.setItem(localWorkspaceKey, JSON.stringify({ files: snapshot, folders }));
+      if (removeLegacyWorkspaceOnSaveRef.current) {
+        localStorage.removeItem("courseup-code-workspace");
+        removeLegacyWorkspaceOnSaveRef.current = false;
       }
-      setSyncState("saving");
-      setSyncMessage("Menyimpan perubahan");
+      setSavedFiles(snapshot);
+      setIsDirty(false);
+    } catch {
+      setSyncState("error");
+      setSyncMessage("Workspace lokal gagal disimpan; periksa ruang penyimpanan browser");
+      setIsDirty(true);
+      setIsSavingWorkspace(false);
+      return false;
+    }
+    if (!cloudSyncEnabled) {
+      setSyncState("local");
+      setSyncMessage("Tersimpan di perangkat ini");
+      setIsSavingWorkspace(false);
+      return true;
+    }
+    setSyncState("saving");
+    setSyncMessage("Menyimpan perubahan ke cloud");
+    try {
       await apiRequest("/api/v1/code-workspace", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -1197,15 +1637,19 @@ export default function CodeStudio() {
       });
       setSyncState("saved");
       setSyncMessage("Semua perubahan tersinkron");
-      setIsDirty(false);
+      setSavedFiles(snapshot);
       setIsSavingWorkspace(false);
       return true;
-    } catch {
-      setSyncState("error");
-      setSyncMessage("Cloud belum tersedia; perubahan belum tersinkron");
-      setIsDirty(true);
+    } catch (error) {
+      if ((error as Error & { status?: number }).status === 401) {
+        setSyncState("local");
+        setSyncMessage("Masuk untuk sinkron antarperangkat; salinan lokal aman");
+      } else {
+        setSyncState("error");
+        setSyncMessage("Cloud belum tersedia; perubahan aman di perangkat ini");
+      }
       setIsSavingWorkspace(false);
-      return false;
+      return true;
     }
   }
 
@@ -1217,13 +1661,76 @@ export default function CodeStudio() {
     router.push("/");
   }
 
+  function saveAiSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const endpoint = aiSettings.endpoint.trim();
+    const model = aiSettings.model.trim();
+    const label = aiSettings.label.trim() || "Custom AI";
+    let parsedEndpoint: URL;
+    try {
+      parsedEndpoint = new URL(endpoint);
+    } catch {
+      setAiError("Masukkan URL endpoint yang valid.");
+      return;
+    }
+    const localEndpoint = process.env.NODE_ENV !== "production" && ["localhost", "127.0.0.1", "::1"].includes(parsedEndpoint.hostname.replace(/^\[|\]$/g, ""));
+    if ((!localEndpoint && parsedEndpoint.protocol !== "https:") || (localEndpoint && !["http:", "https:"].includes(parsedEndpoint.protocol))) {
+      setAiError("Endpoint harus menggunakan HTTPS. HTTP hanya boleh untuk localhost saat development.");
+      return;
+    }
+    if (!model || !/^[a-zA-Z0-9._/-]{1,160}$/.test(model)) {
+      setAiError("Isi ID model yang valid, misalnya provider/model.");
+      return;
+    }
+    if (!aiSettings.apiKey.trim()) {
+      setAiError("Masukkan API key provider terlebih dahulu.");
+      return;
+    }
+
+    const settings = { endpoint, apiKey: aiSettings.apiKey.trim(), model, label };
+    try {
+      localStorage.setItem(aiProviderSettingsKey, JSON.stringify({ endpoint, model, label }));
+      sessionStorage.setItem(aiProviderKeySessionKey, settings.apiKey);
+    } catch {
+      setAiError("Browser tidak dapat menyimpan pengaturan AI. Periksa izin penyimpanan.");
+      return;
+    }
+    setAiSettings(settings);
+    setAiModels((current) => [...current.filter((option) => option.id !== "custom:user"), {
+      id: "custom:user",
+      label,
+      provider: "custom",
+      model,
+    }]);
+    setAiModelId("custom:user");
+    setAiError("");
+    setAiSettingsOpen(false);
+  }
+
+  function clearAiSettings() {
+    try {
+      localStorage.removeItem(aiProviderSettingsKey);
+      sessionStorage.removeItem(aiProviderKeySessionKey);
+    } catch {
+      setAiError("Pengaturan AI tidak dapat dihapus dari penyimpanan browser.");
+      return;
+    }
+    setAiSettings({ endpoint: "", apiKey: "", model: "", label: "Custom AI" });
+    setAiModels((current) => current.filter((option) => option.id !== "custom:user"));
+    setAiModelId((current) => current === "custom:user" ? "fx-intelligence-pro" : current);
+    setAiError("");
+  }
+
   async function sendAiMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const prompt = aiInput.trim();
     if (!prompt || !aiModelId) {
-      setAiError("Pilih model AI dan tulis pesan terlebih dahulu.");
+      setAiError("Pilih model AI dan tulis pertanyaan terlebih dahulu.");
       return;
     }
+    const selectedModel = aiModels.find((model) => model.id === aiModelId);
+    const requestMode = aiMode;
+    const requestPermissionMode = aiPermissionMode;
     const userMessage: AiMessage = { id: nextAiMessageId.current++, role: "user", markdown: prompt };
     const history = aiMessages.map((message) => ({ role: message.role, content: message.markdown }));
     setAiMessages((current) => [...current, userMessage]);
@@ -1238,17 +1745,35 @@ export default function CodeStudio() {
         remainingContext -= new TextEncoder().encode(content).byteLength;
         return [{ name: file.name, content }];
       });
-      const { models } = await apiRequest<{ models: AiModelOption[] }>("/api/v1/code-workspace/assistant", { cache: "no-store" });
-      const requestModelId = models.some((model) => model.id === aiModelId) ? aiModelId : models[0]?.id;
-      setAiModels(models);
-      setAiModelId(requestModelId ?? "");
-      if (!requestModelId) throw new Error("Belum ada model AI yang tersedia.");
-      const result = await apiRequest<{ markdown: string; changes: AiChange[] }>("/api/v1/code-workspace/assistant", {
+      if (!selectedModel) throw new Error("Model AI tidak ditemukan.");
+      const result = await apiRequest<{ markdown: string; changes: AiChange[]; folders?: string[]; assistantName?: string }>("/api/v1/code-workspace/assistant", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ activeFileName: activeFile?.name ?? "", prompt, modelId: requestModelId, files: contextFiles, history }),
+        body: JSON.stringify({
+          activeFileName: activeFile?.name ?? "",
+          prompt,
+          modelId: aiModelId,
+          mode: requestMode,
+          outputLimit: aiOutputLimit,
+          files: contextFiles,
+          workspaceFileNames: files.map((file) => file.name),
+          folders,
+          history,
+          ...(aiModelId === "custom:user" ? { customProvider: { endpoint: aiSettings.endpoint, apiKey: aiSettings.apiKey, model: selectedModel.model, label: selectedModel.label } } : {}),
+        }),
       });
-      setAiMessages((current) => [...current, { id: nextAiMessageId.current++, role: "assistant", markdown: result.markdown, changes: result.changes }]);
+      const assistantMessage: AiMessage = {
+        id: nextAiMessageId.current++,
+        role: "assistant",
+        markdown: result.markdown,
+        changes: result.changes,
+        folders: result.folders ?? [],
+        assistantName: result.assistantName,
+      };
+      setAiMessages((current) => [...current, assistantMessage]);
+      if (requestMode === "code" && requestPermissionMode === "allow-all" && (assistantMessage.changes?.length || assistantMessage.folders?.length)) {
+        applyAiChanges(assistantMessage);
+      }
     } catch (error) {
       setAiError(error instanceof Error ? error.message : "AI belum dapat merespons.");
     } finally {
@@ -1257,20 +1782,85 @@ export default function CodeStudio() {
   }
 
   function applyAiChanges(message: AiMessage) {
-    const existingNames = new Set(files.map((file) => file.name));
-    const validChanges = (message.changes ?? []).filter((change) => existingNames.has(change.name) && new TextEncoder().encode(change.content).byteLength <= 1024 * 1024);
-    if (!validChanges.length) {
-      setAiError("Tidak ada perubahan file valid untuk diterapkan.");
+    const proposedChanges = message.changes ?? [];
+    const proposedFolders = message.folders ?? [];
+    if (!proposedChanges.length && !proposedFolders.length) {
+      setAiError("AI tidak mengusulkan perubahan file atau folder.");
       return;
     }
-    const replacements = new Map(validChanges.map((change) => [change.name, change.content]));
-    setFiles((current) => current.map((file) => replacements.has(file.name) ? { ...file, content: replacements.get(file.name) ?? file.content } : file));
-    setActiveName(validChanges[0].name);
-    setOpenTabs((current) => current.includes(validChanges[0].name) ? current : [...current, validChanges[0].name]);
+    const filesByNormalizedName = new Map(files.map((file) => [file.name.toLowerCase(), file]));
+    const currentFolderNames = new Set([...folders, ...files.flatMap((file) => parentFolderPaths(file.name))].map((folder) => folder.toLowerCase()));
+    const seenChanges = new Set<string>();
+    const normalizedChanges: AiChange[] = [];
+    for (const change of proposedChanges) {
+      const normalizedName = change.name.toLowerCase();
+      const existing = filesByNormalizedName.get(normalizedName);
+      if (!isValidAiWorkspacePath(change.name)
+        || !allowedExtensions.has(extensionOf(change.name))
+        || new TextEncoder().encode(change.content).byteLength > maxWorkspaceFileBytes
+        || seenChanges.has(normalizedName)
+        || (!existing && currentFolderNames.has(normalizedName))) {
+        setAiError(`Perubahan AI tidak valid atau bertabrakan dengan file/folder workspace: ${change.name}`);
+        return;
+      }
+      seenChanges.add(normalizedName);
+      normalizedChanges.push({ name: existing?.name ?? change.name, content: change.content, operation: existing ? "update" : "create" });
+    }
+
+    const nextFiles = files.map((file) => {
+      const change = normalizedChanges.find((candidate) => candidate.name === file.name);
+      return change ? { ...file, content: change.content } : file;
+    });
+    const existingFileNames = new Set(files.map((file) => file.name.toLowerCase()));
+    for (const change of normalizedChanges) {
+      if (!existingFileNames.has(change.name.toLowerCase())) nextFiles.push(change);
+    }
+    if (nextFiles.length > maxWorkspaceFiles) {
+      setAiError(`Perubahan AI melampaui batas ${maxWorkspaceFiles} file dalam workspace.`);
+      return;
+    }
+    const workspaceBytes = nextFiles.reduce((total, file) => total + new TextEncoder().encode(file.content).byteLength, 0);
+    if (workspaceBytes > maxWorkspaceBytes) {
+      setAiError("Perubahan AI melampaui batas ukuran workspace 20 MB.");
+      return;
+    }
+
+    const proposedFolderPaths = [...proposedFolders, ...normalizedChanges.flatMap((change) => parentFolderPaths(change.name))];
+    const nextFolders = [...folders];
+    const knownFolders = new Set([...folders, ...files.flatMap((file) => parentFolderPaths(file.name))].map((folder) => folder.toLowerCase()));
+    for (const folder of proposedFolderPaths) {
+      if (!isValidAiWorkspacePath(folder) || folder.split("/").some((segment) => segment.includes("."))) {
+        setAiError(`Nama folder yang diusulkan AI tidak valid: ${folder}`);
+        return;
+      }
+      const normalizedFolder = folder.toLowerCase();
+      if (nextFiles.some((file) => file.name.toLowerCase() === normalizedFolder)) {
+        setAiError(`Folder yang diusulkan AI bertabrakan dengan file workspace: ${folder}`);
+        return;
+      }
+      if (!knownFolders.has(normalizedFolder)) {
+        nextFolders.push(folder);
+        knownFolders.add(normalizedFolder);
+      }
+    }
+    if (nextFolders.length > 100) {
+      setAiError("Perubahan AI melampaui batas 100 folder dalam workspace.");
+      return;
+    }
+
+    setFiles(nextFiles);
+    setFolders(nextFolders);
+    setExpandedFolders((current) => new Set([...current, ...nextFolders]));
+    if (normalizedChanges.length) {
+      setActiveName(normalizedChanges[0].name);
+      setOpenTabs((current) => Array.from(new Set([...current, ...normalizedChanges.map((change) => change.name)])));
+    }
     setActivePanel("editor");
     setIsDirty(true);
     setAiMessages((current) => current.map((item) => item.id === message.id ? { ...item, applied: true } : item));
-    addOutput(`AI changes diterapkan ke ${validChanges.map((change) => change.name).join(", ")}.`, "info");
+    const createdFiles = normalizedChanges.filter((change) => !existingFileNames.has(change.name.toLowerCase()));
+    const updatedFiles = normalizedChanges.filter((change) => existingFileNames.has(change.name.toLowerCase()));
+    addOutput(`AI changes diterapkan: ${createdFiles.length} file baru, ${updatedFiles.length} file diperbarui, ${nextFolders.length - folders.length} folder ditambahkan.`, "info");
   }
 
   function openAiPanel() {
@@ -1278,63 +1868,86 @@ export default function CodeStudio() {
     setAiError("");
   }
 
-  function navigateToTool(tool: "run" | "ai-agent" | "terminal" | "output") {
-    router.push(`/code/${tool}`);
+  function navigateToTool(tool: "run" | "ai-agent" | "output" | "debugging") {
+    const target = tool === "run" && (pythonMode || nodeConsoleMode)
+      ? "/code/output"
+      : tool === "run" && isDesktopViewport
+        ? "/code"
+        : `/code/${tool}`;
+    if (tool === "run") setIsPreviewPaneHidden(!previewDocument);
+    if (pathname !== target) router.push(target);
     setActivePanel("preview");
     setMobileMenuOpen(false);
     setImportMenuOpen(false);
+    setRunMenuOpen(false);
+    setDeviceMenuOpen(false);
   }
 
-  function submitTerminalCommand(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const command = terminalCommand.trim();
-    setTerminalCommand("");
-    if (!command) return;
-
-    const normalizedCommand = command.toLowerCase();
-    if (normalizedCommand === "clear" || normalizedCommand === "cls") {
-      setOutput([]);
+  async function openBrowserPreview() {
+    setRunMenuOpen(false);
+    setRunActionError("");
+    setBlockedPreviewUrl("");
+    if (!previewDocument) {
+      setRunActionError("Jalankan project terlebih dahulu sebelum membuka preview di browser.");
       return;
     }
-    if (normalizedCommand === "npm run dev") {
-      void runCode();
-      return;
-    }
-
-    addOutput(`> ${command}`, "info");
-    if (normalizedCommand === "help") {
-      addOutput("Perintah tersedia: help, clear, pwd, ls, echo <teks>, cat <file>, npm run dev.", "log");
-      return;
-    }
-    if (normalizedCommand === "pwd") {
-      addOutput("/workspace", "log");
-      return;
-    }
-    if (normalizedCommand === "ls" || normalizedCommand === "dir") {
-      const entries = [...new Set([...folders, ...files.map((file) => file.name)])];
-      addOutput(entries.join("\n") || "(workspace kosong)", "log");
-      return;
-    }
-    if (/^echo(?:\s|$)/i.test(command)) {
-      addOutput(command.replace(/^echo(?:\s+)?/i, ""), "log");
-      return;
-    }
-
-    const fileCommand = command.match(/^(?:cat|type)\s+(.+)$/i);
-    if (fileCommand) {
-      const requestedPath = fileCommand[1].trim().replace(/^(["'])(.*)\1$/, "$2");
-      const matches = files.filter((file) => file.name === requestedPath || file.name.split("/").at(-1) === requestedPath);
-      if (matches.length === 1) {
-        addOutput(matches[0].content || "(file kosong)", "log");
-      } else if (matches.length > 1) {
-        addOutput(`Nama file "${requestedPath}" tidak unik. Gunakan path lengkap.`, "error");
-      } else {
-        addOutput(`File tidak ditemukan: ${requestedPath}`, "error");
+    const previewWindow = window.open("about:blank", "_blank");
+    try {
+      const result = await apiRequest<{ id: string }>("/api/v1/code-workspace/previews", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ document: previewDocument }),
+      });
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(result.id)) {
+        throw new Error("Server mengembalikan ID sesi preview yang tidak valid.");
       }
-      return;
+      setPreviewSessionId(result.id);
+      const previewUrl = `/code/preview/browser/${result.id}`;
+      if (previewWindow) {
+        previewWindow.opener = null;
+        previewWindow.location.replace(new URL(previewUrl, window.location.origin).href);
+      } else {
+        setBlockedPreviewUrl(new URL(previewUrl, window.location.origin).href);
+        setRunActionError("Browser memblokir tab baru. Gunakan tautan ini untuk membuka preview di tab baru:");
+      }
+    } catch (error) {
+      previewWindow?.close();
+      setBlockedPreviewUrl("");
+      if (error instanceof Error && "status" in error && error.status === 401) {
+        router.push("/code/run/err?=login");
+        return;
+      }
+      setRunActionError(error instanceof Error ? error.message : "Sesi preview browser gagal dibuat.");
     }
+  }
 
-    addOutput(`Perintah "${command}" belum didukung. Ketik help untuk melihat perintah yang tersedia.`, "error");
+  function stopPreview() {
+    runStartedRef.current = false;
+    stopPhpWasmWorker();
+    setIsPhpLoading(false);
+    setIsOutputLoading(false);
+    setPreviewDocument("");
+    setPreviewKind(null);
+    setRunMenuOpen(false);
+    setDeviceMenuOpen(false);
+    if (previewSessionId) {
+      void apiRequest<{ status: string }>(`/api/v1/code-workspace/previews/${previewSessionId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "stopped" }),
+      }).then(() => setPreviewSessionId("")).catch((error: Error) => {
+        addOutput(`Preview browser belum dapat dihentikan: ${error.message}`, "error");
+      });
+    }
+    if (isDesktopViewport && problemLines.length) {
+      setIsPreviewPaneHidden(false);
+      setActivePanel("preview");
+      if (pathname !== "/code/debugging") router.push("/code/debugging");
+    } else {
+      setIsPreviewPaneHidden(isDesktopViewport);
+      setActivePanel("editor");
+      if (pathname !== "/code") router.push("/code");
+    }
   }
 
   function renderExplorerNodes(nodes: ExplorerNode[], depth = 0): ReactNode {
@@ -1392,58 +2005,130 @@ export default function CodeStudio() {
     });
   }
 
+  function runPHPWithWasm() {
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL("./php-wasm-runner.worker.ts", import.meta.url), { type: "module" });
+    } catch (error) {
+      reportCodeError(error instanceof Error ? error.message : "Worker PHP WebAssembly tidak dapat dibuat.");
+      return;
+    }
+    phpWasmWorkerRef.current = worker;
+    setIsPhpLoading(true);
+    setPhpLoadingMessage("Memuat runtime PHP WebAssembly...");
+    setPreviewKind("php");
+
+    const failRun = (message: string) => {
+      if (phpWasmWorkerRef.current !== worker) return;
+      stopPhpWasmWorker();
+      setIsPhpLoading(false);
+      setPreviewKind(null);
+      reportCodeError(message);
+    };
+
+    phpWasmTimeoutRef.current = window.setTimeout(() => {
+      failRun("Runtime PHP dihentikan karena melewati batas 45 detik.");
+    }, 45_000);
+    worker.onmessage = (event: MessageEvent<PHPWasmWorkerMessage>) => {
+      if (phpWasmWorkerRef.current !== worker) return;
+      const message = event.data;
+      if (message.type === "progress") {
+        setPhpLoadingMessage(message.message);
+        return;
+      }
+
+      stopPhpWasmWorker();
+      setIsPhpLoading(false);
+      if (message.type === "error") {
+        setPreviewKind(null);
+        reportCodeError(message.message);
+        return;
+      }
+      if (message.exitCode !== 0) {
+        setPreviewKind(null);
+        reportCodeError(message.output.trim() || `PHP selesai dengan kode ${message.exitCode}.`);
+        return;
+      }
+      if (message.output.trim()) addOutput(message.output.trim(), "error");
+      setPreviewDocument(createPhpDocument(message.html));
+      setPreviewKind("php");
+    };
+    worker.onerror = (event) => {
+      failRun(event.message || "Worker PHP WebAssembly gagal dijalankan.");
+    };
+    worker.onmessageerror = () => {
+      failRun("Respons worker PHP tidak dapat dibaca.");
+    };
+
+    try {
+      worker.postMessage({ files, entryFile: activeName });
+    } catch (error) {
+      failRun(error instanceof Error ? error.message : "Workspace tidak dapat dikirim ke runtime PHP.");
+    }
+  }
+
   async function runCode() {
-    navigateToTool("run");
+    if (!canRun) return;
+    stopPhpWasmWorker();
+    setIsPhpLoading(false);
+    runStartedRef.current = true;
+    runFileNameRef.current = activeName;
+    setPreviewRunId((current) => current + 1);
+    const outputOnlyMode = pythonMode || nodeConsoleMode;
+    navigateToTool(outputOnlyMode ? "output" : "run");
+    setIsPreviewPaneHidden(false);
     setOutput([]);
-    setOutputOpen(true);
+    setIsOutputLoading(outputOnlyMode);
     setActivePanel("preview");
     setPreviewDocument("");
     setPreviewKind(null);
+    setRunActionError("");
 
-    if (nativeMode) {
-      const device = previewSize === "pixel" ? "pixel" : "iphone";
-      setPreviewSize(device);
-      addOutput("> npm run dev", "info");
-      addOutput("> courseup-native-preview@1.0.0 dev", "info");
-      addOutput("> Transforming TSX and starting React Native Web preview...", "info");
+    if (pythonMode) {
+      setPreviewDocument(createPythonDocument(activeSource));
+      setPreviewKind("python");
+      return;
+    }
+
+    if (["js", "mjs", "cjs"].includes(activeExtension) && !activeSource.trim()) {
+      reportCodeError(`File JavaScript ${activeName} kosong. Tambahkan kode sebelum menjalankannya.`);
+      return;
+    }
+
+    if (nodeConsoleMode) {
+      addOutput(`> node ${activeName}`, "info");
+      addOutput("> Menjalankan JavaScript console di sandbox browser...", "info");
+      setPreviewDocument(createWebDocument(files, activeName, true));
+      setPreviewKind("node");
+      return;
+    }
+
+    if (nativeMode || reactMode) {
+      if (!nativeMode) setPreviewSize("desktop");
+      const device = previewSize === "samsung" ? "samsung" : "iphone";
+      addOutput("> Menyiapkan preview React...", "info");
       try {
         const Babel = await import("@babel/standalone");
-        const source = files.find((file) => file.name === activeName)?.content ?? "";
-        const compiled = Babel.transform(source, {
+        const compiled = Babel.transform(activeSource, {
           filename: activeName,
           presets: [["typescript", { allExtensions: true, isTSX: true }], ["react", { runtime: "classic" }]],
           plugins: ["transform-modules-commonjs"],
         }).code;
         if (!compiled) throw new Error("Compiler tidak menghasilkan output.");
-        setPreviewDocument(createNativeDocument(compiled, device));
-        setPreviewKind("native");
-        addOutput("✓ Compile berhasil. Menjalankan preview mobile...", "info");
+        setPreviewDocument(createReactDocument(compiled, activeSource, nativeMode ? "native" : "web", device));
+        setPreviewKind(nativeMode ? "native" : "web");
+        addOutput("✓ Compile berhasil. Preview siap.", "info");
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Compile TSX gagal.";
-        addOutput(message, "error");
+        const message = error instanceof Error ? error.message : "Compile React gagal.";
+        reportCodeError(message);
         setPreviewDocument("");
       }
       return;
     }
 
+    setPreviewSize("desktop");
     if (phpMode) {
-      const entryFile = files.some((file) => file.name === "index.php") ? "index.php" : activeName;
-      addOutput("> npm run dev", "info");
-      addOutput("> Menjalankan PHP di sandbox terkonfigurasi...", "info");
-      try {
-        const result = await apiRequest<{ html: string; output: string }>("/api/v1/code-workspace/run-php", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ files, entryFile }),
-        });
-        addOutput(result.output || "PHP selesai tanpa output terminal.", "log");
-        setPreviewDocument(createPhpDocument(result.html));
-        setPreviewKind("php");
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Runner PHP gagal.";
-        addOutput(message, "error");
-        setPreviewDocument("");
-      }
+      runPHPWithWasm();
       return;
     }
 
@@ -1453,6 +2138,7 @@ export default function CodeStudio() {
     setPreviewKind("web");
     addOutput("Preview diperbarui. Buka console untuk melihat log JavaScript.", "info");
   }
+  runCodeRef.current = () => { void runCode(); };
 
   function handleDividerDown(event: ReactPointerEvent<HTMLDivElement>) {
     const container = mainPanesRef.current;
@@ -1473,12 +2159,16 @@ export default function CodeStudio() {
     container.addEventListener("pointercancel", stop, { once: true });
   }
 
-  function handleTerminalResize(event: ReactPointerEvent<HTMLDivElement>) {
+  function handleExplorerDividerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!isDesktopViewport) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
     const handle = event.currentTarget;
-    const startY = event.clientY;
-    const startHeight = terminalHeight;
-    handle.setPointerCapture(event.pointerId);
-    const update = (moveEvent: globalThis.PointerEvent) => setTerminalHeight(Math.max(110, Math.min(420, startHeight + startY - moveEvent.clientY)));
+    const startX = event.clientX;
+    const startWidth = explorerWidth;
+    const update = (moveEvent: globalThis.PointerEvent) => {
+      setExplorerWidth(Math.max(180, Math.min(420, startWidth + moveEvent.clientX - startX)));
+    };
     const stop = () => {
       handle.removeEventListener("pointermove", update);
       handle.removeEventListener("pointerup", stop);
@@ -1489,67 +2179,123 @@ export default function CodeStudio() {
     handle.addEventListener("pointercancel", stop, { once: true });
   }
 
-  const previewIsMobile = nativeMode || previewSize === "mobile";
-  const selectedDevice = previewSize === "pixel" ? "pixel" : "iphone";
+  const nativeDeviceSelected = previewSize === "iphone" || previewSize === "samsung";
+  const previewIsMobile = (nativeMode && (nativeDeviceSelected || !isRunRoute)) || previewSize === "mobile";
+  const selectedDevice = previewSize === "samsung" ? "samsung" : "iphone";
+  const projectTypeLabel = nativeMode ? "React-Native" : reactMode ? "Website-React" : phpMode ? "Website-PHP" : pythonMode ? "Python" : nodeConsoleMode ? "Node.js" : activeExtension === "html" ? "Website-HTML" : "Website-JS";
 
-  return <section className="code-studio" aria-label="Code editor workspace">
+  return <section className={`code-studio ${isRunRoute ? "is-run-route" : ""} ${isOutputRoute ? "is-output-route" : ""} ${isWelcomeScreen ? "is-welcome" : ""}`} aria-label="Code editor workspace">
     <header className="code-topbar">
-      <button type="button" className="code-mobile-menu-button" aria-label={activePanel === "explorer" ? "Tutup file" : "Buka file"} title={activePanel === "explorer" ? "Tutup file" : "Buka file"} onClick={() => { setActivePanel((panel) => panel === "explorer" ? "editor" : "explorer"); setMobileMenuOpen(false); }}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg></button>
-      <button type="button" className="code-exit-button" aria-label="Kembali ke beranda" title="Kembali ke beranda" onClick={() => leaveEditor()}><ArrowLeft size={16} /><span>Kembali</span></button>
-      <div className="code-mobile-current-name"><strong>{activeFile?.name ?? "Pilih file"}</strong><span>.../project/{activeFile?.name ?? "file"}</span></div>
-      <button className="code-run-button" ref={runButtonRef} type="button" aria-label={nativeMode ? "Buka terminal" : "Jalankan project"} title={nativeMode ? "Buka terminal" : "Jalankan project"} onClick={() => nativeMode ? navigateToTool("terminal") : void runCode()}><Play size={14} fill="currentColor" /><span>{nativeMode ? "Terminal" : "Run"}</span>{!nativeMode && <kbd>Ctrl ↵</kbd>}</button>
-      <button type="button" className="code-mobile-edit-name" aria-label="Rename file" title="Rename file" onClick={() => openRenameDialog()}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" strokeLinecap="round" strokeLinejoin="round" /></svg></button>
-      <button ref={mobileMoreButtonRef} type="button" className="code-mobile-more-button" aria-label="Menu berkas" title="Menu berkas" onClick={() => setMobileMenuOpen((open) => !open)}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg></button>
-      <div className="code-brand"><span className="code-brand-mark"><Code2 size={16} /></span><strong>Editor <span>Kode</span></strong><span className="code-project-name">Project Saya</span></div>
-      <div className="code-top-actions">
-        <span className={`code-sync-state is-${isDirty ? "saving" : syncState}`} title={isDirty ? "Perubahan belum tersimpan" : syncMessage}><span className="code-sync-dot" />{isDirty ? "Belum disimpan" : syncState === "loading" ? "Memuat" : syncState === "saving" ? "Menyimpan" : syncState === "saved" ? "Tersimpan" : syncState === "local" ? "Lokal" : "Offline"}</span>
-        <button type="button" className="code-save-button" aria-label="Simpan workspace" onClick={() => void saveWorkspace()} title="Simpan workspace"><Save size={14} /><span>Simpan</span></button>
-        <button type="button" className="code-save-as-button" aria-label="Simpan sebagai" onClick={openSaveAs} title="Simpan sebagai"><Save size={14} /><span>Simpan sebagai</span></button>
-      </div>
+      {isRunRoute && !isDesktopViewport ? <>
+        <div className="code-run-project-label" title={modeLabel}><span>{projectTypeLabel}</span><strong>{activeFile?.name ?? "Pilih file"}</strong></div>
+        <div className="code-run-actions">
+          <div className="code-run-menu-wrap">
+            <button type="button" className="code-run-icon-button" aria-label="Pilih tampilan preview" title="Pilih tampilan preview" aria-expanded={deviceMenuOpen} onClick={() => { setDeviceMenuOpen((open) => !open); setRunMenuOpen(false); }}><Smartphone size={17} /></button>
+            {deviceMenuOpen && <div className="code-run-menu" role="menu" aria-label="Tampilan preview">
+              <button type="button" role="menuitem" className={previewSize === "desktop" ? "is-active" : ""} onClick={() => { setPreviewSize("desktop"); setDeviceMenuOpen(false); }}><Monitor size={14} /><span>Fullscreen</span></button>
+              {nativeMode && <button type="button" role="menuitem" className={previewSize === "iphone" ? "is-active" : ""} onClick={() => { selectNativeDevice("iphone"); setDeviceMenuOpen(false); }}><Smartphone size={14} /><span>iPhone 15 Pro Max</span></button>}
+              {nativeMode && <button type="button" role="menuitem" className={previewSize === "samsung" ? "is-active" : ""} onClick={() => { selectNativeDevice("samsung"); setDeviceMenuOpen(false); }}><Smartphone size={14} /><span>Samsung S25 Ultra</span></button>}
+            </div>}
+          </div>
+          <div className="code-run-menu-wrap">
+            <button type="button" className="code-run-icon-button" aria-label="Opsi preview" title="Opsi preview" aria-expanded={runMenuOpen} onClick={() => { setRunMenuOpen((open) => !open); setDeviceMenuOpen(false); }}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg></button>
+            {runMenuOpen && <div className="code-run-menu" role="menu" aria-label="Opsi project">
+              <button type="button" role="menuitem" onClick={() => navigateToTool("output")}><Code2 size={14} /><span>Output</span></button>
+              <button type="button" role="menuitem" onClick={() => navigateToTool("debugging")}><CircleAlert size={14} /><span>Debugging</span></button>
+              <button type="button" role="menuitem" onClick={() => void openBrowserPreview()}><Monitor size={14} /><span>Buka di browser</span></button>
+            </div>}
+          </div>
+          {canRun && <button className="code-run-button is-stop" ref={runButtonRef} type="button" aria-label="Stop preview" title="Stop preview" onClick={stopPreview}><Square size={13} fill="currentColor" /><span>Stop</span></button>}
+        </div>
+        {runActionError && <span className="code-run-action-error" role="alert">{runActionError}{blockedPreviewUrl && <> <a href={blockedPreviewUrl} target="_blank" rel="noopener noreferrer">Buka preview</a></>}</span>}
+      </> : <>
+        <button
+          type="button"
+          className="code-mobile-menu-button"
+          aria-label={isDesktopViewport ? (isExplorerVisible ? "Sembunyikan sidebar" : "Tampilkan sidebar") : (activePanel === "explorer" ? "Tutup file" : "Buka file")}
+          title={isDesktopViewport ? (isExplorerVisible ? "Sembunyikan sidebar" : "Tampilkan sidebar") : (activePanel === "explorer" ? "Tutup file" : "Buka file")}
+          aria-controls="code-explorer-panel"
+          aria-expanded={isDesktopViewport ? isExplorerVisible : activePanel === "explorer"}
+          onClick={() => {
+            if (isDesktopViewport) setIsExplorerVisible((visible) => !visible);
+            else setActivePanel((panel) => panel === "explorer" ? "editor" : "explorer");
+            setMobileMenuOpen(false);
+          }}
+        ><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg></button>
+        <button type="button" className="code-exit-button" aria-label="Kembali ke beranda" title="Kembali ke beranda" onClick={() => leaveEditor()}><ArrowLeft size={16} /><span>Kembali</span></button>
+        <div className="code-mobile-current-name"><strong>{hasOpenFile && activeFile ? activeFile.name : isWelcomeScreen ? "Welcome" : "Memuat workspace"}</strong><span>{hasOpenFile && activeFile ? `.../project/${activeFile.name}` : "CourseUp Code Editor"}</span></div>
+        {canRun && <button className="code-run-button" ref={runButtonRef} type="button" aria-label="Jalankan file aktif" title="Jalankan file aktif" onClick={() => void runCode()}><Play size={14} fill="currentColor" /><span>Run</span><kbd>Ctrl ↵</kbd></button>}
+        {hasOpenFile && <button type="button" className="code-desktop-ai-button" aria-current={routeSlug === "ai-agent" ? "page" : undefined} onClick={openAiPanel}><Sparkles size={14} /><span>AI Agent</span></button>}
+        {hasOpenFile && <button type="button" className="code-mobile-edit-name" aria-label="Rename file" title="Rename file" onClick={() => openRenameDialog()}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}
+        <button ref={mobileMoreButtonRef} type="button" className="code-mobile-more-button" aria-label="Menu berkas" title="Menu berkas" onClick={() => setMobileMenuOpen((open) => !open)}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg></button>
+        <div className="code-brand"><span className="code-brand-mark"><Code2 size={16} /></span><strong>Editor <span>Kode</span></strong><span className="code-project-name">Project Saya</span></div>
+        <div className="code-top-actions">
+          <span className={`code-sync-state is-${isDirty ? "saving" : syncState}`} title={isDirty ? "Perubahan belum tersimpan" : syncMessage}><span className="code-sync-dot" />{isDirty ? "Belum disimpan" : syncState === "loading" ? "Memuat" : syncState === "saving" ? "Menyimpan" : syncState === "saved" ? "Tersimpan" : syncState === "local" ? "Lokal" : "Offline"}</span>
+          <button type="button" className="code-save-button" aria-label="Simpan workspace" onClick={() => void saveWorkspace()} title="Simpan workspace"><Save size={14} /><span>Simpan</span></button>
+          {hasOpenFile && <button type="button" className="code-save-as-button" aria-label="Simpan sebagai" onClick={openSaveAs} title="Simpan sebagai"><Save size={14} /><span>Simpan sebagai</span></button>}
+        </div>
+      </>}
     </header>
+
+    {previewDocument && !isRunSessionForDifferentFile && (previewKind === "node" || previewKind === "python") && <iframe key={previewRunId} ref={previewRef} hidden title={previewKind === "python" ? "Python sandbox" : "JavaScript console sandbox"} sandbox="allow-scripts" srcDoc={previewDocument} />}
 
     {mobileMenuOpen && <div ref={mobileMenuRef} className="code-mobile-menu" role="menu">
       <button type="button" role="menuitem" onClick={() => { setNewFileOpen(true); setNewFolderOpen(false); setActivePanel("explorer"); setMobileMenuOpen(false); }}><FilePlus2 size={15} /><span>Berkas baru</span></button>
       <button type="button" role="menuitem" disabled={!ready || isImportingFiles} onClick={() => { setMobileMenuOpen(false); setImportMenuOpen(false); localFileInputRef.current?.click(); }}><Upload size={15} /><span>Import dari perangkat</span></button>
       <button type="button" role="menuitem" disabled={!ready || isImportingFiles} onClick={() => { setMobileMenuOpen(false); setImportMenuOpen(false); localFolderInputRef.current?.click(); }}><Folder size={15} /><span>Import folder</span></button>
       <button type="button" role="menuitem" onClick={() => { void saveWorkspace(); setMobileMenuOpen(false); }}><Save size={15} /><span>Simpan</span></button>
-      <button type="button" role="menuitem" onClick={() => { openSaveAs(); setMobileMenuOpen(false); }}><Save size={15} /><span>Simpan sebagai</span></button>
+      {hasOpenFile && <button type="button" role="menuitem" onClick={() => { openSaveAs(); setMobileMenuOpen(false); }}><Save size={15} /><span>Simpan sebagai</span></button>}
+      {hasOpenFile && (routeSlug === "output" || routeSlug === "debugging") && !(routeSlug === "output" && (previewKind === "node" || previewKind === "python")) && <button type="button" role="menuitem" onClick={() => navigateToTool("run")}><Monitor size={15} /><span>Kembali ke tampilan</span></button>}
       <button type="button" role="menuitem" onClick={() => setActivePanel("explorer")}><Folder size={15} /><span>Berkas</span></button>
-      <button type="button" role="menuitem" className="code-mobile-menu-divider" onClick={() => { setMobileMenuOpen(false); closeFileTab(activeName); }}><X size={15} /><span>Tutup berkas</span></button>
+      {hasOpenFile && <button type="button" role="menuitem" className="code-mobile-menu-divider" onClick={() => { setMobileMenuOpen(false); closeFileTab(activeName); }}><X size={15} /><span>Tutup berkas</span></button>}
       <button type="button" role="menuitem" onClick={() => { setMobileMenuOpen(false); setActivePanel("explorer"); }}><FolderOpen size={15} /><span>Buka yang baru-baru ini</span></button>
       <button type="button" role="menuitem" onClick={() => { setMobileSearchOpen(true); setMobileMenuOpen(false); }}><Search size={15} /><span>Temukan berkas</span></button>
-      <button type="button" role="menuitem" onClick={() => navigateToTool("output")}><Code2 size={15} /><span>Output</span></button>
-      <button type="button" role="menuitem" onClick={() => navigateToTool("terminal")}><Terminal size={15} /><span>Terminal</span></button>
-      <button type="button" role="menuitem" className="code-mobile-menu-divider"><CircleAlert size={15} /><span>Proses yang berjalan</span></button>
+      {hasOpenFile && <button type="button" role="menuitem" onClick={() => navigateToTool("output")}><Code2 size={15} /><span>Output</span></button>}
+      {hasOpenFile && <button type="button" role="menuitem" className="code-mobile-menu-divider"><CircleAlert size={15} /><span>Proses yang berjalan</span></button>}
       <button type="button" role="menuitem" onClick={() => leaveEditor()}><ArrowLeft size={15} /><span>Keluar</span></button>
     </div>}
 
     {mobileSearchOpen && <div className="code-mobile-search" role="search">
-      <div><strong>Cari dalam berkas</strong><button type="button" aria-label="Tutup pencarian" onClick={() => setMobileSearchOpen(false)}><X size={15} /></button></div>
-      <label><Search size={14} /><input value={explorerSearch} onChange={(event) => setExplorerSearch(event.target.value)} placeholder="Cari..." autoFocus /></label>
-      <span>{searchQuery ? `${searchMatches.length} hasil dalam ${searchMatches.length} berkas` : "0 hasil dalam 0 berkas"}</span>
-      {searchQuery && searchMatches.length > 0 && <div className="code-mobile-search-results">
-        {searchMatches.map((file) => <button type="button" key={file.name} onClick={() => { selectFile(file.name); setMobileSearchOpen(false); }}><FileCode2 size={13} /><span>{file.name}</span></button>)}
+      <div><strong>Cari di semua kode</strong><button type="button" aria-label="Tutup pencarian" onClick={() => setMobileSearchOpen(false)}><X size={15} /></button></div>
+      <label><Search size={14} /><input value={explorerSearch} onChange={(event) => setExplorerSearch(event.target.value)} placeholder="Kata atau teks..." autoFocus /></label>
+      <span>{searchQuery ? `${searchMatches.length >= 200 ? "200+" : searchMatches.length} hasil di ${searchFileCount} file` : "Cari kata di semua kode project."}</span>
+      {searchQuery && <div className="code-mobile-search-results">
+        {searchMatches.length ? searchMatches.map((match) => <button type="button" key={`${match.fileName}:${match.line}:${match.column}`} aria-label={`Buka ${match.fileName}${match.line ? ` baris ${match.line}` : ""}`} onClick={() => openCodeSearchMatch(match)}><FileCode2 size={13} /><span className="code-mobile-search-match-copy"><strong>{match.fileName}{match.line ? `:${match.line}:${match.column}` : ""}</strong>{match.line > 0 && <small>{match.preview}</small>}</span></button>) : <span className="code-mobile-search-empty">Tidak ada hasil yang cocok.</span>}
       </div>}
     </div>}
 
-    <div className="code-workbench">
+    <div className={`code-workbench ${isDesktopViewport && !isExplorerVisible ? "is-explorer-hidden" : ""}`} style={isDesktopViewport ? { gridTemplateColumns: isExplorerVisible ? `48px ${explorerWidth}px 6px minmax(0, 1fr)` : "48px minmax(0, 1fr)" } : undefined}>
+      <nav className="code-main-activity-bar" aria-label="Alat utama">
+        <div>
+          <button type="button" className={isExplorerVisible ? "is-active" : ""} aria-label={isExplorerVisible ? "Sembunyikan panel workspace" : "Tampilkan panel workspace"} title={isExplorerVisible ? "Sembunyikan panel workspace" : "Tampilkan panel workspace"} aria-expanded={isExplorerVisible} aria-controls="code-explorer-panel" onClick={() => setIsExplorerVisible((visible) => !visible)}><Folder size={20} /></button>
+          <button type="button" aria-label="Cari dalam workspace" title="Cari dalam workspace" onClick={() => { setIsExplorerVisible(true); window.requestAnimationFrame(() => document.querySelector<HTMLInputElement>(".code-explorer-search input")?.focus()); }}><Search size={20} /></button>
+          <button type="button" aria-label="Upload file" title="Upload file" disabled={!ready || isImportingFiles} onClick={() => { setIsExplorerVisible(true); localFileInputRef.current?.click(); }}><Upload size={19} /></button>
+          <button type="button" aria-label="Upload folder" title="Upload folder" disabled={!ready || isImportingFiles} onClick={() => { setIsExplorerVisible(true); localFolderInputRef.current?.click(); }}><FolderUp size={19} /></button>
+          <button type="button" aria-label="Buat file baru" title="Buat file baru" onClick={() => { setIsExplorerVisible(true); setNewFileOpen(true); setNewFolderOpen(false); setNewFileError(""); setActivePanel("explorer"); }}><FilePlus2 size={19} /></button>
+          <button type="button" aria-label="Buat folder baru" title="Buat folder baru" onClick={() => { setIsExplorerVisible(true); toggleFolderDialog(); setActivePanel("explorer"); }}><FolderPlus size={19} /></button>
+          <button type="button" aria-label="Simpan workspace" title="Simpan workspace" disabled={isSavingWorkspace} onClick={() => void saveWorkspace()}><Save size={19} /></button>
+          {hasOpenFile && <button type="button" aria-label="Buka AI Agent" title="Buka AI Agent" aria-current={routeSlug === "ai-agent" ? "page" : undefined} onClick={openAiPanel}><Sparkles size={19} /></button>}
+        </div>
+        <button type="button" aria-label="Profil pengguna" title="Profil pengguna" onClick={() => router.push("/profile")}><UserRound size={20} /></button>
+      </nav>
       <aside id="code-explorer-panel" className={`code-explorer ${activePanel === "explorer" ? "is-mobile-open" : ""} ${newFileOpen || newFolderOpen ? "has-form" : ""}`} aria-label="Explorer project">
         <nav className="code-mobile-activity-rail" aria-label="Activity bar">
-          <div><button type="button" className="is-active" aria-label="Explorer"><Folder size={20} /></button><button type="button" aria-label="Search" onClick={() => setMobileSearchOpen(true)}><Search size={20} /></button><button type="button" aria-label="Jalankan project" title="Jalankan project" onClick={() => void runCode()}><Play size={20} /></button><button type="button" aria-label="Bantuan AI" title="Bantuan AI" onClick={openAiPanel}><Sparkles size={20} /></button><button type="button" aria-label="Terminal" title="Terminal" onClick={() => navigateToTool("terminal")}><Terminal size={20} /></button><button type="button" aria-label="Output" title="Output" onClick={() => navigateToTool("output")}><Code2 size={20} /></button></div>
+          <div><button type="button" className="is-active" aria-label="Explorer"><Folder size={20} /></button><button type="button" aria-label="Search" onClick={() => setMobileSearchOpen(true)}><Search size={20} /></button>{hasOpenFile && <button type="button" aria-label="Bantuan AI" title="Bantuan AI" onClick={openAiPanel}><Sparkles size={20} /></button>}</div>
           <button type="button" aria-label="Akun pengguna" onClick={() => router.push("/profile")}><UserRound size={20} /></button>
         </nav>
         <button
           type="button"
-          className={`code-explorer-project ${dropTargetFolder === "" ? "is-drop-target" : ""}`}
+          className={`code-explorer-project ${activeFolder === "" ? "is-root-selected" : ""} ${dropTargetFolder === "" ? "is-drop-target" : ""}`}
+          aria-current={activeFolder === "" ? "location" : undefined}
           data-drop-root
-          title="Lepaskan file atau folder di sini untuk memindahkannya ke folder utama"
+          title="Klik untuk memilih folder utama; lepaskan file atau folder di sini untuk memindahkannya ke root"
           onClick={() => setActiveFolder("")}
           onDragOver={(event: ReactDragEvent<HTMLButtonElement>) => handleExplorerDragOver(event, "")}
           onDrop={(event: ReactDragEvent<HTMLButtonElement>) => handleExplorerDrop(event, "")}
         ><ChevronDown size={13} /><strong>PROJECT SAYA</strong></button>
-        <input ref={localFileInputRef} type="file" hidden multiple accept=".html,.htm,.css,.js,.mjs,.cjs,.jsx,.ts,.tsx,.php,.json" onChange={importLocalFiles} />
+        <input ref={localFileInputRef} type="file" hidden multiple accept=".html,.htm,.css,.js,.mjs,.cjs,.jsx,.ts,.tsx,.php,.py,.json" onChange={importLocalFiles} />
         <input ref={setLocalFolderInputRef} type="file" hidden multiple onChange={importLocalFiles} />
+        <label className="code-explorer-search"><Search size={13} /><input value={explorerSearch} placeholder="Cari file atau folder" onChange={(event) => setExplorerSearch(event.target.value)} /><kbd>⌘ P</kbd></label>
         <div className="code-explorer-actions" onBlur={(event) => {
           const nextTarget = event.relatedTarget;
           if (!(nextTarget instanceof Node) || !event.currentTarget.contains(nextTarget)) setImportMenuOpen(false);
@@ -1563,142 +2309,191 @@ export default function CodeStudio() {
             <button type="button" onClick={() => { setImportMenuOpen(false); localFolderInputRef.current?.click(); }}><Folder size={14} /><span>Import folder</span></button>
           </div>}
         </div>
-        <nav className="code-explorer-tools" aria-label="Alat project">
-          <button type="button" aria-current={routeSlug === "run" ? "page" : undefined} onClick={() => void runCode()}><Play size={14} /><span>Run</span></button>
+        {hasOpenFile && <nav className="code-explorer-tools" aria-label="Alat project">
           <button type="button" aria-current={routeSlug === "ai-agent" ? "page" : undefined} onClick={openAiPanel}><Sparkles size={14} /><span>AI Agent</span></button>
-          <button type="button" aria-current={routeSlug === "terminal" ? "page" : undefined} onClick={() => navigateToTool("terminal")}><Terminal size={14} /><span>Terminal</span></button>
-          <button type="button" aria-current={routeSlug === "output" ? "page" : undefined} onClick={() => navigateToTool("output")}><Code2 size={14} /><span>Output</span></button>
-        </nav>
-        <label className="code-explorer-search"><Search size={13} /><input value={explorerSearch} placeholder="Cari file atau folder" onChange={(event) => setExplorerSearch(event.target.value)} /><kbd>⌘ P</kbd></label>
+        </nav>}
         {newFileOpen && <form className="code-explorer-form" onSubmit={createFile}>
-          <label htmlFor="new-code-file">File baru {activeFolder && <span>di {activeFolder}</span>}</label>
+          <div className="code-explorer-form-heading"><label htmlFor="new-code-file">File baru {activeFolder && <span>di {activeFolder}</span>}</label><button type="button" className="code-explorer-form-close" aria-label="Tutup form file baru" title="Tutup" onClick={() => { setNewFileOpen(false); setNewFileError(""); }}><X size={14} /></button></div>
           <input id="new-code-file" autoFocus value={newFileName} placeholder="index.html" onChange={(event) => { setNewFileName(event.target.value); setNewFileError(""); }} onKeyDown={(event) => { if (event.key === "Escape") setNewFileOpen(false); }} />
           <small>Masukkan ekstensi file, contoh: index.html. File baru dibuat kosong.</small>
           <button type="submit" className="code-dialog-primary">Tambah file</button>
           {newFileError && <small className="is-error" role="alert">{newFileError}</small>}
         </form>}
         {newFolderOpen && <form className="code-explorer-form" onSubmit={createFolder}>
-          <label htmlFor="new-code-folder">Folder baru</label>
+          <div className="code-explorer-form-heading"><label htmlFor="new-code-folder">Folder baru</label><button type="button" className="code-explorer-form-close" aria-label="Tutup form folder baru" title="Tutup" onClick={() => { setNewFolderOpen(false); setNewFileError(""); }}><X size={14} /></button></div>
           <input id="new-code-folder" autoFocus value={newFolderName} placeholder="src" onChange={(event) => { setNewFolderName(event.target.value); setNewFileError(""); }} onKeyDown={(event) => { if (event.key === "Escape") setNewFolderOpen(false); }} />
           <small>Masukkan nama folder, lalu pilih Tambah folder.</small>
           <button type="submit" className="code-dialog-primary">Tambah folder</button>
           {newFileError && <small className="is-error" role="alert">{newFileError}</small>}
         </form>}
-        <div className="code-explorer-tree">
+        <div
+          className={`code-explorer-tree ${dropTargetFolder === "" ? "is-root-drop-target" : ""}`}
+          data-drop-root
+          title="Lepaskan file atau folder di area kosong untuk memindahkannya ke root"
+          onDragOver={(event: ReactDragEvent<HTMLDivElement>) => handleExplorerDragOver(event, "")}
+          onDrop={(event: ReactDragEvent<HTMLDivElement>) => handleExplorerDrop(event, "")}
+        >
           {filteredExplorerTree.length ? renderExplorerNodes(filteredExplorerTree) : <div className="code-explorer-empty">{explorerSearch ? "File tidak ditemukan" : "Belum ada file"}</div>}
         </div>
         <div className="code-explorer-account"><span className="code-live-indicator" />{cloudSyncEnabled ? "Cloud workspace" : "Workspace lokal"}</div>
       </aside>
 
+      <div className="code-sidebar-resize-handle" role="separator" aria-orientation="vertical" aria-label="Ubah ukuran sidebar dan editor" onPointerDown={handleExplorerDividerDown}><span /></div>
       {activePanel === "explorer" && <button type="button" className="code-mobile-drawer-backdrop" aria-label="Tutup file" onClick={() => setActivePanel("editor")} />}
-      <main className="code-main-panes" ref={mainPanesRef} style={{ gridTemplateColumns: `${paneRatio}fr 8px ${100 - paneRatio}fr` }}>
-        <section id="code-editor-panel" className={`code-editor-column ${activePanel === "editor" ? "is-mobile-active" : ""}`} aria-label="Editor kode dan terminal">
-          <div className="code-editor-tabs">
+      <main className={`code-main-panes ${isWelcomeScreen ? "is-welcome" : ""} ${isDesktopViewport && ((isPreviewPaneHidden && rightPanel === "preview") || isRunSessionForDifferentFile) ? "is-preview-hidden" : ""}`} ref={mainPanesRef} style={isRunRoute && !isDesktopViewport ? undefined : { gridTemplateColumns: `${paneRatio}fr 8px ${100 - paneRatio}fr` }}>
+        <section id="code-editor-panel" className={`code-editor-column ${activePanel === "editor" || isWelcomeScreen ? "is-mobile-active" : ""} ${isWelcomeScreen ? "is-welcome" : ""}`} aria-label="Editor kode dan terminal">
+          {hasOpenFile && <div className="code-editor-tabs">
             {openTabs.map((name) => files.find((file) => file.name === name)).filter((file): file is WorkspaceFile => Boolean(file)).map((file) => <div key={file.name} className={`code-open-file-tab ${activeName === file.name ? "is-active" : ""}`}>
               <button type="button" className="code-open-file-select" onClick={() => selectFile(file.name)}>{fileTypeIcon(file.name)}<span>{file.name.split("/").at(-1)}</span></button>
               <button type="button" className="code-open-file-close" aria-label={`Tutup tab ${file.name}`} title={`Tutup ${file.name}`} onClick={() => closeFileTab(file.name)}><X size={11} /></button>
             </div>)}
-          </div>
-          <div className="code-editor-body">
+          </div>}
+          {hasOpenFile ? <div className="code-editor-body">
             <button type="button" className="code-mobile-editor-fab" aria-label="Gulir editor" title="Gulir editor" onClick={(event) => { const body = event.currentTarget.parentElement?.querySelector(".CodeMirror-scroll") ?? event.currentTarget.parentElement; body?.scrollTo({ top: body.scrollHeight, behavior: "smooth" }); }}><ChevronDown size={20} /></button>
             <CodeMirrorEditor
+              key={activeFile?.name}
               value={activeFile?.content ?? ""}
               mode={editorModeForName(activeFile?.name ?? "js")}
-              theme={editorDarkMode || (typeof window !== "undefined" && window.matchMedia("(max-width: 800px)").matches) ? "material-darker" : "default"}
+              theme="material-darker"
               onChange={updateActiveContent}
               ariaLabel={`Editor ${activeFile?.name ?? "kode"}`}
               editorInstanceRef={mobileEditorRef}
             />
             {!ready && <div className="code-editor-loading">Menyiapkan workspace...</div>}
-          </div>
-          <div className="code-editor-status"><span>{activeFile?.name ?? ""}</span><span>{activeExtension.toUpperCase()}</span><span>UTF-8</span><span>LF</span><span>Spaces: 2</span></div>
-          <div className="code-problems-bar">
+          </div> : isWelcomeScreen ? <section className="code-welcome-screen" aria-labelledby="code-welcome-title">
+            <div className="code-welcome-content">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <img
+                  src="/course-up-logo.png"
+                  alt="Logo Course Up"
+                  className="brand-logo"
+                  width={39}
+                  height={39}
+                />
+                <span className="brand-name" style={{ fontSize: '20px', fontWeight: 'bold' }}>
+                  <span>Course</span>Up
+                </span>
+              </div>
+              <br></br>
+              <h1 id="code-welcome-title">Welcome CourseUp Code Editor</h1>
+              <p className="code-welcome-intro">Workspace-mu siap. Pilih file dari Explorer atau buat file baru untuk mulai coding.</p>
+              <div className="code-welcome-guide">
+                <h2>Mulai di sini</h2>
+                <p><span>01</span><strong>Buka Explorer</strong> lewat ikon folder di sidebar untuk memilih file atau mengimpor folder project.</p>
+                <p><span>02</span><strong>Buat file baru</strong> dari tombol file baru di Explorer. File akan dibuka di editor.</p>
+                <p><span>03</span><strong>Jalankan file</strong> dengan tombol Run. Tombol tersedia untuk HTML, PHP, JavaScript, JSX, dan TSX.</p>
+              </div>
+              <a className="code-welcome-docs-link" href={codeEditorDocsHref}>Panduan dan dokumentasi <ChevronRight size={15} /></a>
+            </div>
+          </section> : <div className="code-welcome-screen"><span>Menyiapkan workspace...</span></div>}
+          {hasOpenFile && <div className="code-editor-status"><span>{activeFile?.name ?? ""}</span><span>{activeExtension.toUpperCase()}</span><span>UTF-8</span><span>LF</span><span>Spaces: 2</span><span>{activeLineCount} baris</span></div>}
+          {hasOpenFile && <div className="code-problems-bar">
             <button type="button" className={`code-problems-button ${problemLines.length ? "has-errors" : ""}`} aria-label={`${problemLines.length} masalah`} onClick={() => setProblemsOpen(true)}><CircleAlert size={12} /><span>{problemLines.length} Masalah</span></button>
-          </div>
-          <div className="code-mobile-shortcuts" aria-label="Pintasan editor">
+          </div>}
+          {hasOpenFile && <div className="code-mobile-shortcuts" aria-label="Pintasan editor">
             <div><button type="button" className={mobileControlActive ? "is-active" : ""} aria-label="Control" aria-pressed={mobileControlActive} onClick={() => { setMobileControlActive((active) => !active); const editor = mobileEditorRef.current; if (editor) focusCodeEditor(editor); }}>CTRL</button><button type="button" title={mobileShiftActive ? "Kurangi indentasi" : "Tambah indentasi"} aria-label={mobileShiftActive ? "Kurangi indentasi" : "Tambah indentasi"} onClick={() => { const editor = mobileEditorRef.current; if (!editor) return; focusCodeEditor(editor); editor.execCommand(mobileShiftActive ? "indentLess" : "indentMore"); }}>→|</button><button type="button" className={mobileShiftActive ? "is-active" : ""} aria-label="Shift" aria-pressed={mobileShiftActive} onClick={() => { const active = !mobileShiftActive; setMobileShiftActive(active); const editor = mobileEditorRef.current; if (!editor) return; editor.setExtending(active); focusCodeEditor(editor); }}>SHFT</button></div>
-            <div><button type="button" title="Simpan" aria-label="Simpan workspace" onClick={() => void saveWorkspace()}><Save size={14} /></button><button type="button" title="Cari" aria-label="Cari dalam berkas" onClick={() => setMobileSearchOpen(true)}><Search size={14} /></button><button type="button" title="Preview" aria-label="Jalankan preview" onClick={() => void runCode()}><Play size={14} /></button><button type="button" title="Batalkan modifier" aria-label="Batalkan modifier" onClick={clearMobileEditorModifiers}>ESC</button></div>
-          </div>
-          <div className="code-mobile-direction-keys" aria-label="Navigasi kursor"><button type="button" aria-label="Sisipkan tanda kurang dari" onClick={() => insertMobileEditorText("<")}>&lt;</button><button type="button" aria-label="Sisipkan tanda lebih dari" onClick={() => insertMobileEditorText(">")}>&gt;</button><button type="button" aria-label="Pindah ke baris sebelumnya" onClick={() => moveMobileEditorCursor("up")}>↑</button><button type="button" aria-label="Pindah ke baris berikutnya" onClick={() => moveMobileEditorCursor("down")}>↓</button><button type="button" aria-label="Baris baru" onClick={handleMobileEditorEnter}>↵</button><button type="button" aria-label="Pindah ke kiri" onClick={() => moveMobileEditorCursor("left")}>←</button><button type="button" aria-label="Pindah ke kanan" onClick={() => moveMobileEditorCursor("right")}>→</button></div>
-          <div className="code-mobile-home-indicator"><span /></div>
-          {rightPanel !== "terminal" && rightPanel !== "output" && <>
-            <div className="code-terminal-resize" role="separator" aria-orientation="horizontal" aria-label="Ubah tinggi terminal" onPointerDown={handleTerminalResize}><span /></div>
-            <section className={`code-terminal-panel ${outputOpen ? "is-open" : "is-collapsed"}`} style={{ height: outputOpen ? `${terminalHeight}px` : "34px" }} aria-label="Terminal output">
-              <div className="code-terminal-heading"><button type="button" onClick={() => setOutputOpen((open) => !open)}><ChevronDown size={13} className={outputOpen ? "" : "is-collapsed"} /><Terminal size={14} />{nativeMode ? "TERMINAL SIMULASI" : "TERMINAL"}</button><span>{output.length} baris</span><button type="button" className="code-terminal-clear" onClick={() => setOutput([])} aria-label="Hapus output" title="Hapus output"><Trash2 size={13} /></button></div>
-              {outputOpen && <div className="code-output-content" aria-live="polite">
-                {output.length ? output.map((line) => <div className={`code-output-line is-${line.level}`} key={line.id}><span>{line.level === "error" ? "×" : line.level === "info" ? "›" : "●"}</span><code>{line.text}</code></div>) : <p>Terminal workspace aktif. Ketik help untuk daftar perintah.</p>}
-              </div>}
-              {outputOpen && <form className="code-terminal-command" onSubmit={submitTerminalCommand}><span>›</span><input ref={terminalInputRef} aria-label="Perintah terminal" value={terminalCommand} onChange={(event) => setTerminalCommand(event.target.value)} placeholder="Ketik perintah (help untuk bantuan)" autoComplete="off" spellCheck={false} /><button type="submit" aria-label="Jalankan perintah" title="Tekan Enter untuk menjalankan perintah"><Send size={13} /></button></form>}
-            </section>
-          </>}
+            <div><button type="button" title="Simpan" aria-label="Simpan workspace" onClick={() => void saveWorkspace()}><Save size={14} /></button><button type="button" title="Cari" aria-label="Cari dalam berkas" onClick={() => setMobileSearchOpen(true)}><Search size={14} /></button>{canRun && <button type="button" title="Preview" aria-label="Jalankan file aktif" onClick={() => void runCode()}><Play size={14} /></button>}<button type="button" title="Batalkan modifier" aria-label="Batalkan modifier" onClick={clearMobileEditorModifiers}>ESC</button></div>
+          </div>}
+          {hasOpenFile && <div className="code-mobile-direction-keys" aria-label="Navigasi kursor"><button type="button" aria-label="Sisipkan tanda kurang dari" onClick={() => insertMobileEditorText("<")}>&lt;</button><button type="button" aria-label="Sisipkan tanda lebih dari" onClick={() => insertMobileEditorText(">")}>&gt;</button><button type="button" aria-label="Pindah ke baris sebelumnya" onClick={() => moveMobileEditorCursor("up")}>↑</button><button type="button" aria-label="Pindah ke baris berikutnya" onClick={() => moveMobileEditorCursor("down")}>↓</button><button type="button" aria-label="Baris baru" onClick={handleMobileEditorEnter}>↵</button><button type="button" aria-label="Pindah ke kiri" onClick={() => moveMobileEditorCursor("left")}>←</button><button type="button" aria-label="Pindah ke kanan" onClick={() => moveMobileEditorCursor("right")}>→</button></div>}
+          {hasOpenFile && <div className="code-mobile-home-indicator"><span /></div>}
         </section>
 
         <div className="code-resize-handle" role="separator" aria-orientation="vertical" aria-label="Ubah ukuran editor dan preview" onPointerDown={handleDividerDown}><span /></div>
 
         <section id="code-preview-panel" className={`code-preview-pane ${activePanel === "preview" ? "is-mobile-active" : ""}`} aria-label="Preview project">
-          <div className="code-right-tabs" aria-label="Panel project">
-            <span className="code-right-panel-title">{rightPanel === "preview" ? <><PanelRight size={13} />Preview</> : rightPanel === "ai" ? <><Sparkles size={13} />Bantuan AI</> : rightPanel === "terminal" ? <><Terminal size={13} />Terminal</> : <><Code2 size={13} />Output</>}</span>
-            {(rightPanel === "terminal" || rightPanel === "output") && <button type="button" className="code-right-clear" aria-label="Hapus output" title="Hapus output" onClick={() => setOutput([])}><Trash2 size={13} /></button>}
+          {rightPanel !== "debugging" && <div className="code-right-tabs" aria-label="Panel project">
+            <span className="code-right-panel-title">{rightPanel === "preview" ? <><PanelRight size={13} />Preview</> : rightPanel === "ai" ? <><Sparkles size={13} />Bantuan AI</> : <><Code2 size={13} />Output</>}</span>
+            {rightPanel === "output" && (previewKind === "node" || previewKind === "python" || previewKind === "php") && <button type="button" className="code-output-stop" aria-label="Hentikan runtime" title="Hentikan runtime" onClick={stopPreview}><Square size={12} fill="currentColor" /><span>Stop</span></button>}
+            {rightPanel === "output" && <button type="button" className="code-right-close" aria-label="Tutup panel output" title="Tutup panel output" onClick={closeRightPanel}><X size={15} /></button>}
+            {rightPanel === "ai" && <button type="button" className="code-right-close" aria-label="Tutup panel AI" title="Tutup panel AI" onClick={closeRightPanel}><X size={15} /></button>}
             {rightPanel === "preview" && <div className="code-preview-controls">
               {nativeMode ? <div className="code-device-picker" aria-label="Bingkai preview mobile">
-                <button type="button" className={selectedDevice === "iphone" ? "is-active" : ""} onClick={() => selectNativeDevice("iphone")} title="Preview iPhone 15 Pro, layar 6.1 inci">iPhone 6.1″</button>
-                <button type="button" className={selectedDevice === "pixel" ? "is-active" : ""} onClick={() => selectNativeDevice("pixel")} title="Preview Google Pixel 8, layar 6.2 inci">Pixel 6.2″</button>
+                <button type="button" className={selectedDevice === "iphone" ? "is-active" : ""} onClick={() => selectNativeDevice("iphone")} title="Preview iPhone 15 Pro Max">iPhone 15 Pro Max</button>
+                <button type="button" className={selectedDevice === "samsung" ? "is-active" : ""} onClick={() => selectNativeDevice("samsung")} title="Preview Samsung S25 Ultra">Samsung S25 Ultra</button>
               </div> : <div className="code-view-picker" aria-label="Ukuran preview web">
                 <button type="button" className={previewSize === "desktop" ? "is-active" : ""} aria-label="Preview desktop" title="Desktop" onClick={() => setPreviewSize("desktop")}><Monitor size={15} /></button>
                 <button type="button" className={previewSize === "mobile" ? "is-active" : ""} aria-label="Preview mobile" title="Mobile" onClick={() => setPreviewSize("mobile")}><Smartphone size={15} /></button>
               </div>}
+              {isDesktopViewport && previewKind && <button type="button" className="code-desktop-preview-stop" onClick={stopPreview}><Square size={12} fill="currentColor" /><span>Stop</span></button>}
             </div>}
-          </div>
+            {rightPanel === "preview" && <button type="button" className="code-right-close is-after-controls" aria-label="Tutup panel preview" title="Tutup panel preview" onClick={closeRightPanel}><X size={15} /></button>}
+          </div>}
           {rightPanel === "preview" ? <div className={`code-preview-stage ${previewIsMobile ? "is-mobile-view" : ""} ${nativeMode ? "is-native-view" : ""}`}>
-            {nativeMode ? <div className={`code-device-frame is-${selectedDevice}`}>
+            {nativeMode && (!isRunRoute || nativeDeviceSelected) ? <div className={`code-device-frame is-${selectedDevice}`}>
               <div className="code-device-screen">
                 <div className="code-device-status"><span>9:41</span><span className="code-device-status-icons">● ▮ ▰</span></div>
                 <div className="code-device-camera" />
-                {previewKind === "native" && previewDocument ? <iframe ref={previewRef} title={`${selectedDevice === "iphone" ? "iPhone 15 Pro" : "Google Pixel 8"} React Native preview`} sandbox="allow-scripts" srcDoc={previewDocument} /> : <div className="code-preview-empty"><span className="code-empty-device"><Smartphone size={24} /></span><strong>Preview mobile</strong><span>Ketik npm run dev di terminal untuk compile TSX.</span></div>}
+                {previewKind === "native" && previewDocument && !isRunSessionForDifferentFile ? <iframe key={previewRunId} ref={previewRef} title={`${selectedDevice === "iphone" ? "iPhone 15 Pro Max" : "Samsung S25 Ultra"} React Native preview`} sandbox="allow-scripts" srcDoc={previewDocument} /> : <div className="code-preview-empty"><span className="code-empty-device"><Smartphone size={24} /></span><strong>Preview mobile</strong><span>Tekan Run untuk menampilkan project React Native.</span></div>}
                 <div className="code-device-home" />
               </div>
-            </div> : previewDocument && previewKind === (phpMode ? "php" : "web") ? <iframe ref={previewRef} title={previewIsMobile ? "Preview mobile" : "Preview website"} className="code-web-frame" sandbox={phpMode ? "allow-scripts" : "allow-scripts allow-modals"} srcDoc={previewDocument} /> : phpMode && output.length > 0 && output[output.length - 1].level === "error" ? <div className="code-preview-error"><CircleAlert size={18} />{output[output.length - 1].text}</div> : <div className="code-preview-empty"><span className="code-empty-icon"><Play size={18} /></span><strong>Preview siap dijalankan</strong><span>Tekan Run untuk melihat hasil project.</span></div>}
-          </div> : rightPanel === "ai" ? <section className="code-ai-panel" aria-label="CourseUp AI">
-            <div className="code-ai-heading"><span className="code-ai-avatar"><Bot size={17} /></span><div><strong>CourseUp AI</strong><small>Membaca konteks project aktif</small></div><span className="code-ai-model-badge">{aiModels.find((model) => model.id === aiModelId)?.provider === "groq" ? "Groq" : "AI"}</span></div>
+            </div> : isPhpExecutionLoading ? <div className="code-preview-empty code-preview-loading" role="status"><span className="code-output-spinner" aria-hidden="true" /><strong>{phpLoadingMessage}</strong><span>PHP berjalan lokal di sandbox browser.</span></div> : previewDocument && !isRunSessionForDifferentFile && previewKind === (nativeMode ? "native" : phpMode ? "php" : "web") ? <iframe key={previewRunId} ref={previewRef} title={nativeMode ? "Preview React Native Web fullscreen" : previewIsMobile ? "Preview mobile" : "Preview website"} className="code-web-frame" sandbox={phpMode ? "allow-scripts" : "allow-scripts allow-modals"} srcDoc={previewDocument} /> : <div className="code-preview-empty"><span className="code-empty-icon"><Play size={18} /></span><strong>Preview siap dijalankan</strong><span>Tekan Run untuk melihat hasil project.</span></div>}
+          </div> : rightPanel === "ai" ? <section className="code-ai-panel" aria-label="AI Agent">
+            <div className="code-ai-heading"><span className="code-ai-avatar"><Bot size={17} /></span><div><strong>{selectedAiModel?.label ?? "AI Agent"}</strong><small>Membaca konteks project aktif</small></div><span className="code-ai-model-badge">{selectedAiModel?.id === "courseup-ai" ? "TUTOR" : selectedAiModel?.id === "fx-intelligence-pro" ? "PRO" : selectedAiModel ? "CUSTOM" : "AI"}</span><button type="button" className="code-ai-settings-trigger" aria-label="Pengaturan AI" title="Pengaturan model dan endpoint" aria-expanded={aiSettingsOpen} onClick={() => setAiSettingsOpen((open) => !open)}><Settings2 size={15} /></button></div>
+            {aiSettingsOpen && <form className="code-ai-settings" onSubmit={saveAiSettings}>
+              <div className="code-ai-settings-heading"><div><strong>Pengaturan provider</strong><small>Gunakan endpoint OpenAI-compatible</small></div><button type="button" aria-label="Tutup pengaturan" onClick={() => setAiSettingsOpen(false)}><X size={14} /></button></div>
+              <label><span>Nama model di daftar</span><input value={aiSettings.label} onChange={(event) => setAiSettings((current) => ({ ...current, label: event.target.value }))} placeholder="Custom AI" maxLength={60} /></label>
+              <label><span>Model ID</span><input value={aiSettings.model} onChange={(event) => setAiSettings((current) => ({ ...current, model: event.target.value }))} placeholder="provider/model-name" maxLength={160} /></label>
+              <label><span>API endpoint</span><input type="url" value={aiSettings.endpoint} onChange={(event) => setAiSettings((current) => ({ ...current, endpoint: event.target.value }))} placeholder="https://api.example.com/v1/chat/completions" maxLength={2048} /></label>
+              <label><span>API key</span><input type="password" autoComplete="new-password" value={aiSettings.apiKey} onChange={(event) => setAiSettings((current) => ({ ...current, apiKey: event.target.value }))} placeholder="Masukkan API key provider" maxLength={8192} /></label>
+              <small>Kunci disimpan di sesi browser dan dikirim langsung ke endpoint melalui server CourseUp. Endpoint harus HTTPS; HTTP hanya untuk localhost saat development.</small>
+              <div className="code-ai-settings-actions"><button type="button" className="is-secondary" onClick={clearAiSettings}>Hapus pengaturan</button><button type="submit">Simpan & gunakan</button></div>
+            </form>}
             <div className="code-ai-messages" aria-live="polite">
               {!aiMessages.length && <article className="code-ai-welcome"><span className="code-dialog-icon is-ai"><Sparkles size={17} /></span><strong>Halo, aku siap bantu project-mu.</strong><p>Tanya tentang kode, minta penjelasan, atau minta aku mencari dan memperbaiki bug. Aku akan membaca file project ini.</p><div className="code-ai-suggestions"><button type="button" onClick={() => setAiInput(`Jelaskan fungsi file ${activeFile?.name ?? "ini"} dengan sederhana.`)}>Jelaskan file aktif</button><button type="button" onClick={() => setAiInput("Periksa project ini dan cari potensi bug. Jangan ubah file sebelum saya menyetujui.")}>Cari bug</button></div></article>}
               {aiMessages.map((message) => <article className={`code-ai-message is-${message.role}`} key={message.id}>
-                <div className="code-ai-message-role">{message.role === "user" ? "KAMU" : "COURSEUP AI"}</div>
+                <div className="code-ai-message-role">{message.role === "user" ? "KAMU" : message.assistantName ?? selectedAiModel?.label ?? "AI Agent"}</div>
                 <div className="code-ai-markdown"><ReactMarkdown>{message.markdown}</ReactMarkdown></div>
-                {!!message.changes?.length && <div className="code-ai-changes"><div className="code-ai-changes-heading"><span>Perubahan file yang diusulkan</span><span>{message.changes.length}</span></div>{message.changes.map((change) => <div className="code-ai-change-row" key={`${message.id}:${change.name}`}><FileCode2 size={13} /><span>{change.name}</span></div>)}<button type="button" disabled={message.applied} onClick={() => applyAiChanges(message)}>{message.applied ? <><Check size={13} />Diterapkan</> : <><Check size={13} />Terapkan perubahan</>}</button></div>}
+                {!!(message.changes?.length || message.folders?.length) && <div className="code-ai-changes"><div className="code-ai-changes-heading"><span>Usulan perubahan</span><span>{(message.changes?.length ?? 0) + (message.folders?.length ?? 0)}</span></div>{message.changes?.map((change) => <div className="code-ai-change-row" key={`${message.id}:${change.name}`}><FileCode2 size={13} /><span>{change.name}</span><small>{change.operation === "create" ? "File baru" : "Diubah"}</small></div>)}{message.folders?.map((folder) => <div className="code-ai-change-row" key={`${message.id}:folder:${folder}`}><FolderPlus size={13} /><span>{folder}</span><small>Folder baru</small></div>)}<button type="button" disabled={message.applied} onClick={() => aiPermissionMode === "allow-all" ? applyAiChanges(message) : setPendingAiApproval(message)}>{message.applied ? <><Check size={13} />Diterapkan</> : aiPermissionMode === "allow-all" ? <><Check size={13} />Terapkan</> : <><Check size={13} />Minta izin & terapkan</>}</button></div>}
               </article>)}
-              {aiSending && <div className="code-ai-thinking"><span /><span /><span />Menganalisis file project...</div>}
+              {aiSending && <div className="code-ai-thinking"><span /><span /><span />Menganalisis pertanyaan dan konteks project...</div>}
               <div ref={aiMessagesEndRef} />
             </div>
             {aiError && <div className="code-ai-error" role="alert">{aiError}</div>}
             <form className="code-ai-composer" onSubmit={sendAiMessage}>
+              <div className="code-ai-controls">
+                <div className="code-ai-mode-options" role="group" aria-label="Mode AI">
+                  {(["code", "ask", "plan"] as const).map((mode) => <button type="button" key={mode} aria-pressed={aiMode === mode} disabled={aiSending} onClick={() => setAiMode(mode)}>{mode === "code" ? "Code" : mode === "ask" ? "Ask" : "Plan"}</button>)}
+                </div>
+                <div className="code-ai-control-row">
+                  <label><span>Max content</span><select value={aiOutputLimit} disabled={aiSending} onChange={(event) => { const value = event.target.value; if (value === "low" || value === "medium" || value === "hard") setAiOutputLimit(value); }}><option value="low">Low</option><option value="medium">Medium</option><option value="hard">Hard</option></select></label>
+                  <label><span>Izin perubahan</span><select value={aiPermissionMode} disabled={aiSending || aiMode !== "code"} onChange={(event) => { const value = event.target.value; if (value === "ask" || value === "allow-all") setAiPermissionMode(value); }}><option value="ask">Minta izin</option><option value="allow-all">Allow all</option></select></label>
+                </div>
+                <small className="code-ai-controls-hint">{aiMode === "plan" ? "Plan hanya menyusun rencana. Pilih Code untuk usulan file/folder." : aiMode === "ask" ? "Ask hanya menjawab. Pilih Code untuk usulan file/folder." : aiPermissionMode === "ask" ? "Perubahan menunggu persetujuanmu." : "Allow all aktif: usulan otomatis diterapkan selama sesi ini."}</small>
+              </div>
               <textarea value={aiInput} onChange={(event) => setAiInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder={`Tanya AI tentang ${activeFile?.name ?? "project"}...`} rows={3} maxLength={2000} />
-              <div className="code-ai-composer-bottom"><select aria-label="Pilih model AI" value={aiModelId} onChange={(event) => setAiModelId(event.target.value)} disabled={!aiModels.length || aiSending}>{aiModels.length ? aiModels.map((model) => <option value={model.id} key={model.id}>{model.label}</option>) : <option value="">Model AI belum tersedia</option>}</select><button type="submit" aria-label="Kirim ke AI" title="Kirim ke AI" disabled={aiSending || !aiInput.trim() || !aiModelId}><Send size={14} />{aiSending ? "Menunggu" : "Kirim"}</button></div>
+              <div className="code-ai-composer-bottom">
+                <div className="code-ai-model-picker">
+                  <button type="button" className="code-ai-model-trigger" aria-label="Pilih model AI" aria-haspopup="listbox" aria-expanded={aiModelMenuOpen} disabled={!aiModels.length || aiSending} onClick={() => setAiModelMenuOpen((open) => !open)}><span><strong>{selectedAiModel?.label ?? "Model AI belum tersedia"}</strong></span><ChevronDown size={14} /></button>
+                  {aiModelMenuOpen && <div className="code-ai-model-options" role="listbox" aria-label="Daftar model AI">{aiModels.map((model) => <button type="button" role="option" aria-selected={model.id === aiModelId} key={model.id} onClick={() => { setAiModelId(model.id); setAiModelMenuOpen(false); setAiError(""); }}><strong>{model.label}</strong>{model.id === aiModelId && <Check size={14} />}</button>)}</div>}
+                </div>
+                <button type="submit" aria-label="Kirim ke AI" title="Kirim ke AI" disabled={aiSending || !aiInput.trim() || !aiModelId}><Send size={14} /><span>{aiSending ? "Menunggu" : "Kirim"}</span></button>
+              </div>
               <small>Enter untuk mengirim · Shift+Enter untuk baris baru</small>
             </form>
-          </section> : rightPanel === "terminal" ? <section className="code-terminal-route" aria-label="Terminal project">
-            <div className="code-output-content" aria-live="polite">
-              {output.length ? output.map((line) => <div className={`code-output-line is-${line.level}`} key={line.id}><span>{line.level === "error" ? "×" : line.level === "info" ? "›" : "●"}</span><code>{line.text}</code></div>) : <p>Terminal workspace aktif. Ketik help untuk daftar perintah.</p>}
-            </div>
-            <form className="code-terminal-command" onSubmit={submitTerminalCommand}><span>›</span><input ref={terminalInputRef} aria-label="Perintah terminal" value={terminalCommand} onChange={(event) => setTerminalCommand(event.target.value)} placeholder="Ketik perintah (help untuk bantuan)" autoComplete="off" spellCheck={false} /><button type="submit" aria-label="Jalankan perintah" title="Tekan Enter untuk menjalankan perintah"><Send size={13} /></button></form>
+          </section> : rightPanel === "debugging" ? <section className="code-debugging-route" aria-label="Detail debugging">
+            <header><CircleAlert size={16} /><strong>Debugging</strong><button type="button" className="code-debugging-copy" onClick={() => void copyProblemDetails()}><Copy size={14} />Salin error</button><button type="button" className="code-right-close" aria-label="Tutup panel debugging" title="Tutup panel debugging" onClick={closeRightPanel}><X size={15} /></button></header>
+            {problemLines.length ? <div className="code-problem-list">{problemLines.map((line, index) => <article key={line.id}><strong>Error {index + 1}</strong><code>{line.text}</code></article>)}</div> : <div className="code-preview-empty"><span className="code-empty-icon"><CircleAlert size={18} /></span><strong>Belum ada error</strong><span>Error compile dan runtime akan muncul di sini.</span></div>}
+            {problemsCopyStatus && <p className="code-debugging-copy-status" role="status">{problemsCopyStatus}</p>}
           </section> : <section className="code-output-route" aria-label="Output project">
-            {output.length ? <div className="code-output-content" aria-live="polite">{output.map((line) => <div className={`code-output-line is-${line.level}`} key={line.id}><span>{line.level === "error" ? "×" : line.level === "info" ? "›" : "●"}</span><code>{line.text}</code></div>)}</div> : <div className="code-preview-empty"><span className="code-empty-icon"><Code2 size={18} /></span><strong>Belum ada output</strong><span>Jalankan project untuk melihat output di sini.</span></div>}
+            {output.length ? <div className="code-output-content" aria-live="polite">{output.map((line) => <div className={`code-output-line is-${line.level}`} key={line.id}><span>{line.level === "error" ? "×" : line.level === "info" ? "›" : "●"}</span><code>{line.text}</code></div>)}{(isOutputLoading || isPhpExecutionLoading) && <div className="code-output-loading is-inline" role="status"><span className="code-output-spinner" aria-hidden="true" /><span>{isPhpExecutionLoading ? phpLoadingMessage : "Sedang memuat kode..."}</span></div>}</div> : (isOutputLoading || isPhpExecutionLoading) ? <div className="code-output-loading" role="status"><span className="code-output-spinner" aria-hidden="true" /><span>{isPhpExecutionLoading ? phpLoadingMessage : "Sedang memuat kode..."}</span></div> : <div className="code-preview-empty"><span className="code-empty-icon"><Code2 size={18} /></span><strong>Belum ada output</strong><span>Jalankan project untuk melihat output di sini.</span></div>}
           </section>}
         </section>
       </main>
     </div>
 
-    <footer className="code-statusbar"><span><span className={`code-live-indicator ${isDirty ? "is-dirty" : ""}`} />{isDirty ? "Perubahan belum disimpan" : syncMessage}</span><span>{activeFile?.name ?? ""}</span><span>{(files.reduce((total, file) => total + new TextEncoder().encode(file.content).byteLength, 0) / 1024).toFixed(1)} KB / 20 MB</span></footer>
+    {hasOpenFile && <footer className="code-statusbar" aria-label="Status editor"><span className="code-statusbar-left"><span className="code-statusbar-file">{activeFile?.name ?? ""}</span><span>{activeLineCount} baris</span></span><span className="code-statusbar-right"><span>{activeExtension.toUpperCase()}</span><span>UTF-8</span><span>LF</span><span>Spaces: 2</span><span className="code-statusbar-sync"><span className={`code-live-indicator ${isDirty ? "is-dirty" : ""}`} />{isDirty ? "Belum disimpan" : syncMessage}</span></span></footer>}
 
     {renameDialogOpen && <div className="code-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeRenameDialog(); }}><form className="code-dialog" role="dialog" aria-modal="true" aria-labelledby="code-rename-title" onSubmit={renameExplorerItem}><button type="button" className="code-dialog-close" aria-label="Tutup" onClick={closeRenameDialog}><X size={16} /></button><span className="code-dialog-icon"><FileText size={19} /></span><h2 id="code-rename-title">Ubah nama {renameTarget?.kind === "folder" ? "folder" : "file"}</h2><p>Masukkan nama lengkap {renameTarget?.kind === "folder" ? "folder" : "file"}, termasuk folder tujuan jika perlu.</p><label className="code-dialog-file-name"><span>Nama {renameTarget?.kind === "folder" ? "folder" : "file"}</span><input value={renameName} onChange={(event) => { setRenameName(event.target.value); setNewFileError(""); }} autoFocus onKeyDown={(event) => { if (event.key === "Escape") closeRenameDialog(); }} /></label>{newFileError && <small className="code-dialog-error" role="alert">{newFileError}</small>}<div><button type="button" className="code-dialog-secondary" onClick={closeRenameDialog}>Batal</button><button type="submit" className="code-dialog-primary">Simpan nama</button></div></form></div>}
 
     {deleteTarget && <div className="code-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) { setDeleteTarget(null); setDeleteError(""); } }}><section className="code-dialog" role="dialog" aria-modal="true" aria-labelledby="code-delete-title"><button type="button" className="code-dialog-close" aria-label="Tutup" onClick={() => { setDeleteTarget(null); setDeleteError(""); }}><X size={16} /></button><span className="code-dialog-icon"><Trash2 size={19} /></span><h2 id="code-delete-title">Hapus {deleteTarget.kind === "folder" ? "folder" : "file"}?</h2><p>{deleteTarget.kind === "folder" ? `Folder "${deleteTarget.path}" dan ${files.filter((file) => isSameOrChildPath(file.name, deleteTarget.path)).length} file di dalamnya akan dihapus.` : `File "${deleteTarget.path}" akan dihapus.`} Tindakan ini tidak dapat dibatalkan.</p>{deleteError && <small className="code-dialog-error" role="alert">{deleteError}</small>}<div><button type="button" className="code-dialog-secondary" onClick={() => { setDeleteTarget(null); setDeleteError(""); }}>Batal</button><button type="button" className="code-dialog-danger" onClick={confirmDeleteTarget}>Hapus</button></div></section></div>}
 
-    {problemsOpen && <div className="code-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setProblemsOpen(false); }}><section className="code-dialog code-problems-dialog" role="dialog" aria-modal="true" aria-labelledby="code-problems-title"><button type="button" className="code-dialog-close" aria-label="Tutup" onClick={() => setProblemsOpen(false)}><X size={16} /></button><span className="code-dialog-icon"><CircleAlert size={19} /></span><h2 id="code-problems-title">Detail masalah</h2><p>{problemLines.length ? `Ditemukan ${problemLines.length} error pada output terakhir.` : "Belum ada error tercatat. Jalankan project untuk memeriksa output."}</p>{problemLines.length > 0 && <div className="code-problem-list">{problemLines.map((line, index) => <article key={line.id}><strong>Error {index + 1}</strong><code>{line.text}</code></article>)}</div>}<div><button type="button" className="code-dialog-secondary" onClick={() => setProblemsOpen(false)}>Tutup</button><button type="button" className="code-dialog-primary" onClick={() => { setOutputOpen(true); setProblemsOpen(false); }}>Buka output</button></div></section></div>}
+    {problemsOpen && <div className="code-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setProblemsOpen(false); }}><section className="code-dialog code-problems-dialog" role="dialog" aria-modal="true" aria-labelledby="code-problems-title"><button type="button" className="code-dialog-close" aria-label="Tutup" onClick={() => setProblemsOpen(false)}><X size={16} /></button><span className="code-dialog-icon"><CircleAlert size={19} /></span><h2 id="code-problems-title">Detail masalah</h2><p>{problemLines.length ? `Ditemukan ${problemLines.length} error pada output terakhir.` : "Belum ada error tercatat. Jalankan project untuk memeriksa output."}</p>{problemLines.length > 0 && <div className="code-problem-list">{problemLines.map((line, index) => <article key={line.id}><strong>Error {index + 1}</strong><code>{line.text}</code></article>)}</div>}{problemsCopyStatus && <p className="code-problems-copy-status" role="status">{problemsCopyStatus}</p>}<div><button type="button" className="code-dialog-secondary" onClick={() => setProblemsOpen(false)}>Tutup</button><button type="button" className="code-dialog-secondary" onClick={() => void copyProblemDetails()}><Copy size={13} />Salin error</button><button type="button" className="code-dialog-primary" onClick={() => { navigateToTool("debugging"); setProblemsOpen(false); }}>Buka debugging</button></div></section></div>}
 
     {saveAsOpen && <div className="code-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSaveAsOpen(false); }}><form className="code-dialog" role="dialog" aria-modal="true" aria-labelledby="code-save-as-title" onSubmit={saveAsFile}><button type="button" className="code-dialog-close" aria-label="Tutup" onClick={() => setSaveAsOpen(false)}><X size={16} /></button><span className="code-dialog-icon"><Save size={19} /></span><h2 id="code-save-as-title">Simpan sebagai</h2><p>Buat salinan file aktif di workspace LMS.</p><label className="code-dialog-file-name"><span>Nama file baru</span><input value={saveAsName} onChange={(event) => { setSaveAsName(event.target.value); setNewFileError(""); }} autoFocus onKeyDown={(event) => { if (event.key === "Escape") setSaveAsOpen(false); }} /></label>{newFileError && <small className="code-dialog-error" role="alert">{newFileError}</small>}<div><button type="button" className="code-dialog-secondary" onClick={() => setSaveAsOpen(false)}>Batal</button><button type="submit" className="code-dialog-primary">Simpan sebagai</button></div></form></div>}
 
-    {pendingTabAction && <div className="code-dialog-backdrop" role="presentation"><section className="code-dialog" role="dialog" aria-modal="true" aria-labelledby="code-unsaved-title"><span className="code-dialog-icon"><CircleAlert size={19} /></span><h2 id="code-unsaved-title">Perubahan belum tersimpan</h2><p>Simpan sebelum melanjutkan?</p><div><button type="button" className="code-dialog-secondary" onClick={() => setPendingTabAction(null)}>Batal</button><button type="button" className="code-dialog-danger" onClick={() => { const action = pendingTabAction; setPendingTabAction(null); setFiles(savedFiles); setIsDirty(false); if (action.kind === "close") performCloseFileTab(action.name); else { setActiveFolder(parentFolderPaths(action.name).at(-1) ?? ""); setActiveName(action.name); setOpenTabs((current) => current.includes(action.name) ? current : [...current, action.name]); setActivePanel("editor"); } }}>Buang perubahan</button><button type="button" className="code-dialog-primary" onClick={async () => { const action = pendingTabAction; if (!await saveWorkspace()) return; setPendingTabAction(null); if (action.kind === "close") performCloseFileTab(action.name); else { setActiveFolder(parentFolderPaths(action.name).at(-1) ?? ""); setActiveName(action.name); setOpenTabs((current) => current.includes(action.name) ? current : [...current, action.name]); setActivePanel("editor"); } }}>Simpan</button></div></section></div>}
+    {pendingAiApproval && <div className="code-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPendingAiApproval(null); }}><section className="code-dialog code-ai-approval-dialog" role="dialog" aria-modal="true" aria-labelledby="code-ai-approval-title"><span className="code-dialog-icon is-ai"><ShieldCheck size={19} /></span><h2 id="code-ai-approval-title">Izinkan perubahan AI?</h2><p>AI mengusulkan perubahan berikut. Workspace belum diubah; tinjau daftar lalu izinkan jika sudah sesuai.</p><div className="code-ai-approval-list">{pendingAiApproval.changes?.map((change) => <div key={`approval:${change.name}`}><FileCode2 size={14} /><code>{change.name}</code><small>{change.operation === "create" ? "File baru" : "Ubah file"}</small></div>)}{pendingAiApproval.folders?.map((folder) => <div key={`approval:folder:${folder}`}><FolderPlus size={14} /><code>{folder}</code><small>Folder baru</small></div>)}</div><div><button type="button" className="code-dialog-secondary" onClick={() => setPendingAiApproval(null)}>Batal</button><button type="button" className="code-dialog-primary" onClick={() => { const approval = pendingAiApproval; setPendingAiApproval(null); applyAiChanges(approval); }}><Check size={14} />Izinkan & terapkan</button></div></section></div>}
+
+    {pendingTabAction && <div className="code-dialog-backdrop" role="presentation"><section className="code-dialog" role="dialog" aria-modal="true" aria-labelledby="code-unsaved-title"><span className="code-dialog-icon"><CircleAlert size={19} /></span><h2 id="code-unsaved-title">Perubahan belum tersimpan</h2><p>Simpan sebelum melanjutkan?</p><div><button type="button" className="code-dialog-secondary" onClick={() => setPendingTabAction(null)}>Batal</button><button type="button" className="code-dialog-danger" onClick={() => { const action = pendingTabAction; setPendingTabAction(null); setFiles(savedFiles); setIsDirty(false); if (action.kind === "close") performCloseFileTab(action.name); else activateFile(action.name); }}>Buang perubahan</button><button type="button" className="code-dialog-primary" onClick={async () => { const action = pendingTabAction; if (!await saveWorkspace()) return; setPendingTabAction(null); if (action.kind === "close") performCloseFileTab(action.name); else activateFile(action.name); }}>Simpan</button></div></section></div>}
 
     {exitDialogOpen && <div className="code-dialog-backdrop" role="presentation"><section className="code-dialog" role="dialog" aria-modal="true" aria-labelledby="code-exit-title"><span className="code-dialog-icon"><CircleAlert size={19} /></span><h2 id="code-exit-title">Perubahan belum tersimpan</h2><p>Keluar sekarang tanpa menyimpan perubahan terakhir?</p><div><button type="button" className="code-dialog-secondary" onClick={() => setExitDialogOpen(false)}>Batal</button><button type="button" className="code-dialog-danger" onClick={() => { setFiles(savedFiles); setIsDirty(false); leaveEditor(true); }}>Buang perubahan</button><button type="button" className="code-dialog-primary" onClick={async () => { if (await saveWorkspace()) leaveEditor(true); }}>Simpan</button></div></section></div>}
 

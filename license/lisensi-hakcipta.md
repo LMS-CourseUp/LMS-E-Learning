@@ -11,8 +11,8 @@ Tim Pengembang: Kelompok PKL Ciptadra
 
 Hak cipta atas seluruh kode sumber (*source code*), desain antarmuka (*UI/UX design*), basis data, dan struktur arsitektur sistem dari **Website LMS** ini secara sah dimiliki dan dikembangkan oleh Tim Pengembang PKL Ciptadra yang terdiri dari:
 
-* **Backend Developer**: Muhammad Alif Haryanto
-* **Backend Developer**: Muhammad Sandi Oktaviandy
+* **Full Stack Developer**: Muhammad Alif Haryanto
+* **Frontend Developer**: Muhammad Sandi Oktaviandy
 * **Frontend Developer**: Tommy Widyanto
 * **UI/UX Designer & Frontend Developer**: Cantika Aprilia Mulyanti
 
