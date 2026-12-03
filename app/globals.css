@@ -2074,6 +2074,11 @@ body { color: var(--ink); background-color: var(--paper); }
 .code-route-shell .code-right-tabs > button.is-active,
 .code-route-shell .code-ai-message.is-user { border-color: var(--focus); color: var(--ink); background: var(--surface-secondary); }
 .code-route-shell .code-folder-row.is-selected { border-color: transparent; color: #f5f7f8; background: #25272a; }
+.code-route-shell .code-folder-row:hover { color: #f5f7f8; background: #25272a; }
+.code-route-shell .code-folder-row .code-explorer-item-main:hover,
+.code-route-shell .code-folder-row .code-explorer-item-main:active,
+.code-route-shell .code-folder-row .code-explorer-item-main:focus,
+.code-route-shell .code-folder-row .code-explorer-item-main:focus-visible { background: transparent; }
 .code-route-shell .code-exit-button:hover,
 .code-route-shell .code-save-button:hover,
 .code-route-shell .code-ai-button:hover,
