@@ -1537,7 +1537,7 @@ export default function CodeStudio() {
       <aside id="code-explorer-panel" className={`code-explorer ${activePanel === "explorer" ? "is-mobile-open" : ""} ${newFileOpen || newFolderOpen ? "has-form" : ""}`} aria-label="Explorer project">
         <nav className="code-mobile-activity-rail" aria-label="Activity bar">
           <div><button type="button" className="is-active" aria-label="Explorer"><Folder size={20} /></button><button type="button" aria-label="Search" onClick={() => setMobileSearchOpen(true)}><Search size={20} /></button><button type="button" aria-label="Jalankan project" title="Jalankan project" onClick={() => void runCode()}><Play size={20} /></button><button type="button" aria-label="Bantuan AI" title="Bantuan AI" onClick={openAiPanel}><Sparkles size={20} /></button><button type="button" aria-label="Terminal" title="Terminal" onClick={() => navigateToTool("terminal")}><Terminal size={20} /></button><button type="button" aria-label="Output" title="Output" onClick={() => navigateToTool("output")}><Code2 size={20} /></button></div>
-          <button type="button" aria-label="Akun pengguna"><UserRound size={20} /></button>
+          <button type="button" aria-label="Akun pengguna" onClick={() => router.push("/profile")}><UserRound size={20} /></button>
         </nav>
         <button
           type="button"
