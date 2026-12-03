@@ -438,6 +438,7 @@ export default function CodeStudio({ userId }: { userId: number }) {
   const [aiModels, setAiModels] = useState<AiModelOption[]>([]);
   const [aiModelId, setAiModelId] = useState("");
   const [aiMode, setAiMode] = useState<AiMode>("code");
+  const [aiModeMenuOpen, setAiModeMenuOpen] = useState(false);
   const [aiOutputLimit, setAiOutputLimit] = useState<AiOutputLimit>("medium");
   const [aiPermissionMode, setAiPermissionMode] = useState<AiPermissionMode>("ask");
   const [pendingAiApproval, setPendingAiApproval] = useState<AiMessage | null>(null);
@@ -2280,7 +2281,7 @@ export default function CodeStudio({ userId }: { userId: number }) {
       </nav>
       <aside id="code-explorer-panel" className={`code-explorer ${activePanel === "explorer" ? "is-mobile-open" : ""} ${newFileOpen || newFolderOpen ? "has-form" : ""}`} aria-label="Explorer project">
         <nav className="code-mobile-activity-rail" aria-label="Activity bar">
-          <div><button type="button" className="is-active" aria-label="Explorer"><Folder size={20} /></button><button type="button" aria-label="Search" onClick={() => setMobileSearchOpen(true)}><Search size={20} /></button>{hasOpenFile && <button type="button" aria-label="Bantuan AI" title="Bantuan AI" onClick={openAiPanel}><Sparkles size={20} /></button>}</div>
+          <div><button type="button" className="is-active" aria-label="Explorer"><Folder size={20} /></button><button type="button" aria-label="Search" onClick={() => setMobileSearchOpen(true)}><Search size={20} /></button><button type="button" aria-label="Upload folder" title="Upload folder" disabled={!ready || isImportingFiles} onClick={() => localFolderInputRef.current?.click()}><FolderUp size={20} /></button>{hasOpenFile && <button type="button" aria-label="Bantuan AI" title="Bantuan AI" onClick={openAiPanel}><Sparkles size={20} /></button>}</div>
           <button type="button" aria-label="Akun pengguna" onClick={() => router.push("/profile")}><UserRound size={20} /></button>
         </nav>
         <button
@@ -2430,7 +2431,12 @@ export default function CodeStudio({ userId }: { userId: number }) {
           </div> : rightPanel === "ai" ? <section className="code-ai-panel" aria-label="AI Agent">
             <div className="code-ai-heading"><span className="code-ai-avatar"><Bot size={17} /></span><div><strong>{selectedAiModel?.label ?? "AI Agent"}</strong><small>Membaca konteks project aktif</small></div><span className="code-ai-model-badge">{selectedAiModel?.id === "courseup-ai" ? "TUTOR" : selectedAiModel?.id === "fx-intelligence-pro" ? "PRO" : selectedAiModel ? "CUSTOM" : "AI"}</span><button type="button" className="code-ai-settings-trigger" aria-label="Pengaturan AI" title="Pengaturan model dan endpoint" aria-expanded={aiSettingsOpen} onClick={() => setAiSettingsOpen((open) => !open)}><Settings2 size={15} /></button></div>
             {aiSettingsOpen && <form className="code-ai-settings" onSubmit={saveAiSettings}>
-              <div className="code-ai-settings-heading"><div><strong>Pengaturan provider</strong><small>Gunakan endpoint OpenAI-compatible</small></div><button type="button" aria-label="Tutup pengaturan" onClick={() => setAiSettingsOpen(false)}><X size={14} /></button></div>
+              <div className="code-ai-settings-heading"><div><strong>Pengaturan AI</strong><small>Atur respons dan provider</small></div><button type="button" aria-label="Tutup pengaturan" onClick={() => setAiSettingsOpen(false)}><X size={14} /></button></div>
+              <div className="code-ai-settings-section"><strong>Respons</strong><div className="code-ai-control-row">
+                <label><span>Max content</span><select value={aiOutputLimit} disabled={aiSending} onChange={(event) => { const value = event.target.value; if (value === "low" || value === "medium" || value === "hard") setAiOutputLimit(value); }}><option value="low">Low</option><option value="medium">Medium</option><option value="hard">Hard</option></select></label>
+                <label><span>Izin perubahan</span><select value={aiPermissionMode} disabled={aiSending || aiMode !== "code"} onChange={(event) => { const value = event.target.value; if (value === "ask" || value === "allow-all") setAiPermissionMode(value); }}><option value="ask">Minta izin</option><option value="allow-all">Allow all</option></select></label>
+              </div></div>
+              <div className="code-ai-settings-section"><strong>Provider kustom</strong><small>Gunakan endpoint OpenAI-compatible</small></div>
               <label><span>Nama model di daftar</span><input value={aiSettings.label} onChange={(event) => setAiSettings((current) => ({ ...current, label: event.target.value }))} placeholder="Custom AI" maxLength={60} /></label>
               <label><span>Model ID</span><input value={aiSettings.model} onChange={(event) => setAiSettings((current) => ({ ...current, model: event.target.value }))} placeholder="provider/model-name" maxLength={160} /></label>
               <label><span>API endpoint</span><input type="url" value={aiSettings.endpoint} onChange={(event) => setAiSettings((current) => ({ ...current, endpoint: event.target.value }))} placeholder="https://api.example.com/v1/chat/completions" maxLength={2048} /></label>
@@ -2451,12 +2457,17 @@ export default function CodeStudio({ userId }: { userId: number }) {
             {aiError && <div className="code-ai-error" role="alert">{aiError}</div>}
             <form className="code-ai-composer" onSubmit={sendAiMessage}>
               <div className="code-ai-controls">
-                <div className="code-ai-mode-options" role="group" aria-label="Mode AI">
-                  {(["code", "ask", "plan"] as const).map((mode) => <button type="button" key={mode} aria-pressed={aiMode === mode} disabled={aiSending} onClick={() => setAiMode(mode)}>{mode === "code" ? "Code" : mode === "ask" ? "Ask" : "Plan"}</button>)}
-                </div>
-                <div className="code-ai-control-row">
-                  <label><span>Max content</span><select value={aiOutputLimit} disabled={aiSending} onChange={(event) => { const value = event.target.value; if (value === "low" || value === "medium" || value === "hard") setAiOutputLimit(value); }}><option value="low">Low</option><option value="medium">Medium</option><option value="hard">Hard</option></select></label>
-                  <label><span>Izin perubahan</span><select value={aiPermissionMode} disabled={aiSending || aiMode !== "code"} onChange={(event) => { const value = event.target.value; if (value === "ask" || value === "allow-all") setAiPermissionMode(value); }}><option value="ask">Minta izin</option><option value="allow-all">Allow all</option></select></label>
+                <div className="code-ai-mode-picker">
+                  <button type="button" className="code-ai-mode-trigger" aria-label={`Mode AI: ${aiMode === "code" ? "Code" : aiMode === "ask" ? "Ask" : "Plan"}`} aria-haspopup="menu" aria-expanded={aiModeMenuOpen} disabled={aiSending} onClick={() => setAiModeMenuOpen((open) => !open)}>
+                    {aiMode === "code" ? <Code2 size={14} /> : aiMode === "ask" ? <Bot size={14} /> : <Sparkles size={14} />}
+                    <span>{aiMode === "code" ? "Code" : aiMode === "ask" ? "Ask" : "Plan"}</span><ChevronDown size={13} />
+                  </button>
+                  {aiModeMenuOpen && <div className="code-ai-mode-menu" role="menu" aria-label="Pilih mode AI">
+                    {(["code", "ask", "plan"] as const).map((mode) => <button type="button" role="menuitemradio" aria-checked={aiMode === mode} key={mode} disabled={aiSending} onClick={() => { setAiMode(mode); setAiModeMenuOpen(false); }}>
+                      {mode === "code" ? <Code2 size={14} /> : mode === "ask" ? <Bot size={14} /> : <Sparkles size={14} />}
+                      <span>{mode === "code" ? "Code" : mode === "ask" ? "Ask" : "Plan"}</span>{aiMode === mode && <Check size={14} />}
+                    </button>)}
+                  </div>}
                 </div>
                 <small className="code-ai-controls-hint">{aiMode === "plan" ? "Plan hanya menyusun rencana. Pilih Code untuk usulan file/folder." : aiMode === "ask" ? "Ask hanya menjawab. Pilih Code untuk usulan file/folder." : aiPermissionMode === "ask" ? "Perubahan menunggu persetujuanmu." : "Allow all aktif: usulan otomatis diterapkan selama sesi ini."}</small>
               </div>
