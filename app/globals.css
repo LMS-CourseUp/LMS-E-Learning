@@ -5087,32 +5087,37 @@ body, :root[data-theme="dark"] body {
   .code-route-shell .code-top-actions { order: 5; }
   .code-route-shell .code-run-button {
     display: grid;
-    width: 36px;
-    min-width: 36px;
-    height: 36px;
-    min-height: 36px;
+    width: 30px;
+    min-width: 30px;
+    height: 30px;
+    min-height: 30px;
     padding: 0;
     place-items: center;
   }
   .code-route-shell .code-topbar > .code-mobile-edit-name { order: 3; }
 }
 
-.code-route-shell .code-topbar > .code-run-button,
-:root[data-theme="dark"] .code-route-shell .code-topbar > .code-run-button {
-  border-color: #15803d;
-  color: #ffffff;
-  background: #16a34a;
-}
-.code-route-shell .code-topbar > .code-run-button:hover,
-:root[data-theme="dark"] .code-route-shell .code-topbar > .code-run-button:hover {
-  border-color: #166534;
-  background: #15803d;
-}
-.code-route-shell .code-topbar > .code-run-button kbd,
-:root[data-theme="dark"] .code-route-shell .code-topbar > .code-run-button kbd {
-  border-color: #86efac;
-  color: #14532d;
-  background: #dcfce7;
+@media (max-width: 800px) {
+  .code-route-shell .code-topbar > .code-run-button,
+  :root[data-theme="dark"] .code-route-shell .code-topbar > .code-run-button {
+    border: 0;
+    color: #ededed;
+    background: transparent;
+  }
+  .code-route-shell .code-topbar > .code-run-button:hover,
+  .code-route-shell .code-topbar > .code-run-button:active,
+  :root[data-theme="dark"] .code-route-shell .code-topbar > .code-run-button:hover,
+  :root[data-theme="dark"] .code-route-shell .code-topbar > .code-run-button:active {
+    border: 0;
+    color: #ffffff;
+    background: #454545;
+  }
+  .code-route-shell .code-topbar > .code-run-button kbd,
+  :root[data-theme="dark"] .code-route-shell .code-topbar > .code-run-button kbd {
+    border-color: #b2d7e6;
+    color: #315c70;
+    background: #e6f3f8;
+  }
 }
 
 .code-route-shell .code-explorer-actions { position: relative; }
