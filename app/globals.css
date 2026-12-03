@@ -2073,6 +2073,7 @@ body { color: var(--ink); background-color: var(--paper); }
 .code-route-shell .code-preview-controls button.is-active,
 .code-route-shell .code-right-tabs > button.is-active,
 .code-route-shell .code-ai-message.is-user { border-color: var(--focus); color: var(--ink); background: var(--surface-secondary); }
+.code-route-shell .code-folder-row.is-selected { border-color: transparent; color: #f5f7f8; background: #25272a; }
 .code-route-shell .code-exit-button:hover,
 .code-route-shell .code-save-button:hover,
 .code-route-shell .code-ai-button:hover,
@@ -5162,8 +5163,20 @@ body, :root[data-theme="dark"] body {
 .code-route-shell .code-explorer.is-mobile-open .code-import-menu button:focus,
 .code-route-shell .code-explorer.is-mobile-open .code-import-menu button:focus-visible {
   border: 0 !important;
-  color: var(--editor-foreground) !important;
-  background: var(--surface-secondary) !important;
+  color: #ededed !important;
+  background: transparent !important;
+}
+.code-route-shell .code-explorer.is-mobile-open .code-import-menu {
+  border-color: #3e3e42 !important;
+  border-radius: 6px;
+  background: #252526 !important;
+  box-shadow: 0 12px 30px #0009;
+}
+.code-route-shell .code-explorer.is-mobile-open .code-import-menu button:hover,
+.code-route-shell .code-explorer.is-mobile-open .code-import-menu button:active,
+.code-route-shell .code-explorer.is-mobile-open .code-import-menu button:focus-visible {
+  color: #ffffff !important;
+  background: #37373d !important;
 }
 
 .code-route-shell .code-folder-row,

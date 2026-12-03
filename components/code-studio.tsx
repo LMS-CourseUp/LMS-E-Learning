@@ -375,17 +375,49 @@ export default function CodeStudio() {
   }, [mobileMenuOpen]);
 
   useEffect(() => {
-    if (!mobileControlActive) return;
-    const handleMobileControlKey = (event: KeyboardEvent) => {
+    if (!mobileControlActive && !mobileShiftActive) return;
+    const handleMobileModifierKey = (event: KeyboardEvent) => {
       const editor = mobileEditorRef.current;
-      const target = event.target;
-      if (!editor || !(target instanceof Node) || !editor.getWrapperElement().closest(".code-studio")?.contains(target)) return;
-      const commands: Record<string, string> = {
-        a: "selectAll",
-        z: "undo",
-        y: "redo",
+      if (!editor || !editor.getWrapperElement().isConnected) return;
+
+      const arrowCommands: Record<string, string> = {
+        ArrowLeft: mobileControlActive ? "goWordLeft" : "goCharLeft",
+        ArrowRight: mobileControlActive ? "goWordRight" : "goCharRight",
+        ArrowUp: "goLineUp",
+        ArrowDown: "goLineDown",
       };
-      const command = commands[event.key.toLowerCase()];
+      const arrowCommand = arrowCommands[event.key];
+      if (arrowCommand && (mobileControlActive || mobileShiftActive)) {
+        event.preventDefault();
+        event.stopPropagation();
+        focusCodeEditor(editor);
+        editor.setExtending(mobileShiftActive);
+        editor.execCommand(arrowCommand);
+        if (mobileControlActive) setMobileControlActive(false);
+        return;
+      }
+
+      if (!mobileControlActive) return;
+      const key = event.key.toLowerCase();
+      if (key === "c") {
+        event.preventDefault();
+        event.stopPropagation();
+        setMobileControlActive(false);
+        const selectedText = editor.getSelection();
+        if (!selectedText) return;
+        if (!navigator.clipboard?.writeText) {
+          setOutput((current) => [...current.slice(-149), { id: nextLogId.current++, level: "error", text: "Clipboard tidak tersedia di browser ini." }]);
+          return;
+        }
+        void navigator.clipboard.writeText(selectedText).catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          setOutput((current) => [...current.slice(-149), { id: nextLogId.current++, level: "error", text: `Gagal menyalin teks: ${message}` }]);
+        });
+        return;
+      }
+
+      const commands: Record<string, string> = { a: "selectAll", z: "undo", y: "redo" };
+      const command = commands[key];
       if (!command) return;
       event.preventDefault();
       event.stopPropagation();
@@ -394,9 +426,9 @@ export default function CodeStudio() {
       editor.execCommand(command);
       setMobileControlActive(false);
     };
-    document.addEventListener("keydown", handleMobileControlKey, true);
-    return () => document.removeEventListener("keydown", handleMobileControlKey, true);
-  }, [mobileControlActive]);
+    document.addEventListener("keydown", handleMobileModifierKey, true);
+    return () => document.removeEventListener("keydown", handleMobileModifierKey, true);
+  }, [mobileControlActive, mobileShiftActive]);
 
   const activeFile = files.find((file) => file.name === activeName);
   const activeExtension = activeFile ? extensionOf(activeFile.name) : "";
@@ -457,8 +489,11 @@ export default function CodeStudio() {
   function clearMobileEditorModifiers() {
     setMobileControlActive(false);
     setMobileShiftActive(false);
-    mobileEditorRef.current?.setExtending(false);
-    if (mobileEditorRef.current) focusCodeEditor(mobileEditorRef.current);
+    const editor = mobileEditorRef.current;
+    if (!editor) return;
+    editor.setExtending(false);
+    focusCodeEditor(editor);
+    editor.execCommand("singleSelection");
   }
 
   useEffect(() => {
