@@ -17,7 +17,9 @@ export async function GET(request: Request) {
   try {
     const guard = await roleGuard(request);
     if (guard.response) return guard.response;
-    await execute("INSERT INTO study_sessions (user_id, page_name, minutes_spent) VALUES (?, 'courses', 1)", [guard.user.id]);
+    if (new URL(request.url).searchParams.get("trackVisit") === "1") {
+      await execute("INSERT INTO study_sessions (user_id, page_name, minutes_spent) VALUES (?, 'courses', 1)", [guard.user.id]);
+    }
     const materials = await queryRows<RowDataPacket[]>(
       "SELECT id, title, description, category, file_path, file_size, file_type, youtube_embed_url, created_at FROM materials ORDER BY created_at DESC",
     );

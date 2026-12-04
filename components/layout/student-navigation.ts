@@ -1,7 +1,6 @@
-import { BarChart3, BookOpenText, FileText, House, MessageSquareText, NotebookText, UserRound } from "lucide-react";
+import { BookOpenText, FileText, House, MessageSquareText, NotebookText, UserRound } from "lucide-react";
 
 export const studentNavigationItems = [
-  { label: "Dashboard", href: "/dashboard", icon: BarChart3, activePage: "dashboard" },
   { label: "Beranda", href: "/", icon: House, activePage: "home" },
   { label: "My Profile", href: "/profile", icon: UserRound, activePage: "profile" },
   { label: "Kursus Materi", href: "/kursus", icon: BookOpenText, activePage: "courses" },

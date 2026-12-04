@@ -1,4 +1,6 @@
-const progressStorageKey = "courseup-learning-progress-v1";
+function progressStorageKey(userId: number) {
+  return `courseup-learning-progress-v1:${userId}`;
+}
 
 export type CourseProgress = {
   completedIds: number[];
@@ -7,8 +9,8 @@ export type CourseProgress = {
 
 const emptyProgress: CourseProgress = { completedIds: [], lastOpenedId: null };
 
-export function readCourseProgress(): CourseProgress {
-  const value = localStorage.getItem(progressStorageKey);
+export function readCourseProgress(userId: number): CourseProgress {
+  const value = localStorage.getItem(progressStorageKey(userId));
   if (!value) return emptyProgress;
 
   try {
@@ -26,6 +28,6 @@ export function readCourseProgress(): CourseProgress {
   }
 }
 
-export function saveCourseProgress(progress: CourseProgress) {
-  localStorage.setItem(progressStorageKey, JSON.stringify(progress));
+export function saveCourseProgress(userId: number, progress: CourseProgress) {
+  localStorage.setItem(progressStorageKey(userId), JSON.stringify(progress));
 }

@@ -14,7 +14,7 @@ type User = { role: "developer_admin" | "teacher_admin" | "student" };
 function roleHome(role: User["role"]) {
   if (role === "developer_admin") return "/developer-admin/dashboard";
   if (role === "teacher_admin") return "/teacher-admin/dashboard";
-  return "/dashboard";
+  return "/";
 }
 
 function LoginUrlNotice() {

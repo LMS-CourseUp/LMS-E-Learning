@@ -23,8 +23,8 @@ export default function NotFound() {
             <House size={16} aria-hidden="true" />
             Kembali ke beranda
           </Link>
-          <Link className="button button-secondary" href="/dashboard">
-            Buka dashboard
+          <Link className="button button-secondary" href="/kursus">
+            Jelajahi materi
             <ArrowRight size={16} aria-hidden="true" />
           </Link>
         </div>

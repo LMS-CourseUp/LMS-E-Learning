@@ -25,7 +25,7 @@ export default function StudentAreaShell({
     <div className="student-area-layout">
       <aside className="profile-sidebar student-area-sidebar" aria-label="Navigasi siswa">
         <div>
-          <Link className="profile-sidebar-brand" href="/dashboard" aria-label="CourseUp Dashboard">
+          <Link className="profile-sidebar-brand" href="/" aria-label="CourseUp Beranda">
             <Image src="/course-up-logo.png" alt="" width={40} height={40} priority />
             <span><span>Course</span><strong>Up</strong></span>
           </Link>

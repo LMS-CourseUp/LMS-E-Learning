@@ -18,27 +18,36 @@ export default function CourseMaterialPage({ slug }: { slug: string }) {
   const [markdownError, setMarkdownError] = useState<{ materialId: number; message: string } | null>(null);
   const [error, setError] = useState("");
   const [progress, setProgress] = useState<CourseProgress>({ completedIds: [], lastOpenedId: null });
+  const [accountId, setAccountId] = useState<number | null>(null);
   const [progressReady, setProgressReady] = useState(false);
   const [progressError, setProgressError] = useState("");
 
   useEffect(() => {
     let active = true;
-    Promise.resolve().then(() => {
-      try {
-        const savedProgress = readCourseProgress();
-        if (active) setProgress(savedProgress);
-      } catch {
-        if (active) setProgressError("Progress belajar tidak dapat dibaca atau disimpan di perangkat ini.");
-      } finally {
+    apiRequest<{ user: { id: number } }>("/api/v1/auth/me")
+      .then(({ user }) => {
+        if (!active) return;
+        setAccountId(user.id);
+        try {
+          setProgress(readCourseProgress(user.id));
+        } catch {
+          setProgressError("Progress belajar tidak dapat dibaca atau disimpan di perangkat ini.");
+        }
+      })
+      .catch((requestError: ApiError) => {
+        if (!active) return;
+        if (requestError.status === 401) router.replace("/login");
+        else setProgressError(requestError.message);
+      })
+      .finally(() => {
         if (active) setProgressReady(true);
-      }
-    });
+      });
     return () => { active = false; };
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     let active = true;
-    apiRequest<{ materials: CourseMaterial[] }>("/api/v1/courses")
+    apiRequest<{ materials: CourseMaterial[] }>("/api/v1/courses?trackVisit=1")
       .then(({ materials: items }) => {
         if (active) setMaterials(items);
       })
@@ -61,13 +70,13 @@ export default function CourseMaterialPage({ slug }: { slug: string }) {
   const isComplete = selected ? progress.completedIds.includes(selected.id) : false;
 
   useEffect(() => {
-    if (!selected || !progressReady || progress.lastOpenedId === selected.id) return;
+    if (!selected || accountId === null || !progressReady || progress.lastOpenedId === selected.id) return;
     let active = true;
     Promise.resolve().then(() => {
       if (!active) return;
       const nextProgress = { ...progress, lastOpenedId: selected.id };
       try {
-        saveCourseProgress(nextProgress);
+        saveCourseProgress(accountId, nextProgress);
         setProgress(nextProgress);
         setProgressError("");
       } catch {
@@ -75,16 +84,16 @@ export default function CourseMaterialPage({ slug }: { slug: string }) {
       }
     });
     return () => { active = false; };
-  }, [progress, progressReady, selected]);
+  }, [accountId, progress, progressReady, selected]);
 
   function toggleComplete() {
-    if (!selected) return;
+    if (!selected || accountId === null) return;
     const completedIds = isComplete
       ? progress.completedIds.filter((id) => id !== selected.id)
       : [...progress.completedIds, selected.id];
     const nextProgress = { ...progress, completedIds };
     try {
-      saveCourseProgress(nextProgress);
+      saveCourseProgress(accountId, nextProgress);
       setProgress(nextProgress);
       setProgressError("");
     } catch {

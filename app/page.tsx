@@ -18,25 +18,39 @@ const navItems = [
 ];
 
 const stats = [
-  { name: "KUIS DIAMBIL", value: "5", icon: BookOpen },
-  { name: "NILAI RATA-RATA", value: "68%", icon: BarChart3 },
-  { name: "THREAD DIBUAT", value: "1", icon: MessageSquareText },
-  { name: "WAKTU BELAJAR", value: "5j 24m", icon: Clock3 },
+  { name: "KUIS DIAMBIL", icon: BookOpen },
+  { name: "NILAI RATA-RATA", icon: BarChart3 },
+  { name: "THREAD DIBUAT", icon: MessageSquareText },
+  { name: "WAKTU BELAJAR", icon: Clock3 },
 ];
 
-const quizHistory = [
-  { title: "Design • 1/1 benar", meta: "0 salah • 0 tidak dijawab • 25/10/2026, 20.26.03", score: "100%", strong: true },
-  { title: "Basis Data • 14/15 benar", meta: "1 salah • 0 tidak dijawab • 25/10/2026, 19.52.16", score: "93%", strong: true },
-  { title: "Design • 0/1 benar", meta: "1 salah • 0 tidak dijawab • 24/10/2026, 04.30.33", score: "0%", strong: false },
-  { title: "Pemrograman perangkat bergerak • 17/20 benar", meta: "3 salah • 0 tidak dijawab • 22/10/2026, 12.07.39", score: "85%", strong: true },
-  { title: "Pemrograman perangkat bergerak • 12/20 benar", meta: "8 salah • 0 tidak dijawab • 22/10/2026, 12.05.06", score: "60%", strong: false },
-];
+type HomeActivity = {
+  user: { id: number; username: string; full_name: string };
+  results: Array<{
+    id: number;
+    total: number;
+    percent: number;
+    category_name: string | null;
+    correct_answers: number;
+    incorrect_answers: number;
+    unanswered_answers: number;
+    pending_answers: number;
+    is_graded: number | boolean;
+    created_at: string;
+  }>;
+  average: number;
+  threads: number;
+  minutes: number;
+  courseVisits: number;
+};
 
 export default function HomePage() {
   const profileButtonRef = useRef<HTMLButtonElement | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [fullName, setFullName] = useState("user CourseUp");
+  const [homeActivity, setHomeActivity] = useState<HomeActivity | null>(null);
+  const [activityError, setActivityError] = useState("");
   const [courseMaterials, setCourseMaterials] = useState<CourseMaterial[] | null>(null);
   const [courseProgress, setCourseProgress] = useState<CourseProgress>({ completedIds: [], lastOpenedId: null });
   const [courseProgressReady, setCourseProgressReady] = useState(false);
@@ -44,21 +58,28 @@ export default function HomePage() {
   const [courseRequiresLogin, setCourseRequiresLogin] = useState(false);
 
   useEffect(() => {
-    const storedName = window.localStorage.getItem("courseup_username");
-    if (storedName) {
-      setFullName(storedName);
-    }
-  }, []);
-
-  useEffect(() => {
     let active = true;
-    try {
-      setCourseProgress(readCourseProgress());
-    } catch {
-      setCourseError("Progress kursus tidak dapat dibaca di perangkat ini.");
-    } finally {
-      setCourseProgressReady(true);
-    }
+
+    apiRequest<HomeActivity>("/api/v1/dashboard")
+      .then((activity) => {
+        if (!active) return;
+        setHomeActivity(activity);
+        setFullName(activity.user.full_name || activity.user.username);
+        try {
+          setCourseProgress(readCourseProgress(activity.user.id));
+        } catch {
+          setCourseError("Progress kursus tidak dapat dibaca di perangkat ini.");
+        }
+      })
+      .catch((requestError: ApiError) => {
+        if (!active) return;
+        if (requestError.status !== 401 && requestError.status !== 403) {
+          setActivityError(requestError.message);
+        }
+      })
+      .finally(() => {
+        if (active) setCourseProgressReady(true);
+      });
 
     apiRequest<{ materials: CourseMaterial[] }>("/api/v1/courses")
       .then(({ materials }) => {
@@ -92,6 +113,17 @@ export default function HomePage() {
 
   const greetingName = fullName || "user CourseUp";
   const initials = greetingName.trim().charAt(0).toUpperCase() || "C";
+  const recentResults = (homeActivity?.results ?? []).filter((result) => Boolean(result.is_graded)).slice(0, 5).reverse();
+  const recentAverage = recentResults.length
+    ? Math.round(recentResults.reduce((total, result) => total + result.percent, 0) / recentResults.length)
+    : 0;
+  const bestRecentScore = recentResults.length ? Math.max(...recentResults.map((result) => result.percent)) : 0;
+  const statValues = [
+    homeActivity ? String(homeActivity.results.length) : "—",
+    homeActivity ? `${homeActivity.average}%` : "—",
+    homeActivity ? String(homeActivity.threads) : "—",
+    homeActivity ? `${Math.floor(homeActivity.minutes / 60)}j ${homeActivity.minutes % 60}m` : "—",
+  ];
   const recentCourseMaterials = (courseMaterials ?? [])
     .filter((material) => material.id === courseProgress.lastOpenedId || courseProgress.completedIds.includes(material.id))
     .sort((first, second) => Number(second.id === courseProgress.lastOpenedId) - Number(first.id === courseProgress.lastOpenedId))
@@ -137,7 +169,7 @@ export default function HomePage() {
               Ruang Belajar Anda
             </span>
             <span className="text-[#cbd5e1]">/</span>
-            <span className="font-semibold text-[#64748b]">Dashboard Siswa</span>
+            <span className="font-semibold text-[#64748b]">Beranda</span>
           </div>
 
           <div className="relative" data-purpose="profile-menu-container">
@@ -187,14 +219,14 @@ export default function HomePage() {
           </section>
 
           <section className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4" data-purpose="stats-cards">
-            {stats.map(({ name, value, icon: Icon }) => (
+            {stats.map(({ name, icon: Icon }, index) => (
               <div key={name} className="flex min-w-0 items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-sm transition-shadow hover:shadow lg:gap-3.5 lg:p-4">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl lg:h-12 lg:w-12" style={{ backgroundColor: "rgb(235, 248, 250)", color: "rgb(82, 128, 149)" }}>
                   <Icon className="h-5 w-5 lg:h-6 lg:w-6" />
                 </div>
                 <div className="min-w-0">
                   <span className="block truncate text-[9px] font-bold uppercase leading-tight tracking-wider text-slate-400 lg:text-[10px]">{name}</span>
-                  <div className="mt-0.5 text-xl font-black leading-tight text-slate-900 lg:text-2xl">{value}</div>
+                  <div className="mt-0.5 text-xl font-black leading-tight text-slate-900 lg:text-2xl">{statValues[index]}</div>
                 </div>
               </div>
             ))}
@@ -209,41 +241,43 @@ export default function HomePage() {
                     <h3 className="text-lg font-bold text-slate-900">Nilai quiz Anda</h3>
                   </div>
                   <span className="rounded-full border border-[#B2D7E6] bg-[#EBF8FA] px-2.5 py-1 text-[11px] font-semibold text-[#437188] lg:px-3 lg:text-xs" style={{ backgroundColor: "rgb(235, 248, 250)", color: "rgb(82, 128, 149)", borderColor: "rgb(178, 215, 230)" }}>
-                    Rata-rata 68%
+                    Rata-rata {homeActivity ? `${recentAverage}%` : "—"}
                   </span>
                 </div>
 
                 <div className="mt-4 rounded-xl border border-slate-200 bg-[#F8FAFC] p-3 lg:mt-8 lg:p-5">
-                  <div className="flex h-40 items-end justify-around gap-1.5 border-b border-slate-200 px-2 pb-2 lg:h-48 lg:gap-2 lg:px-4">
-                    {[
-                      { percent: 60, label: "22 Okt" },
-                      { percent: 85, label: "22 Okt" },
-                      { percent: 0, label: "24 Okt" },
-                      { percent: 93, label: "25 Okt" },
-                      { percent: 100, label: "25 Okt" },
-                    ].map((bar, index) => (
-                      <div key={`${bar.label}-${index}`} className="group flex h-full max-w-[56px] flex-1 flex-col items-center justify-end">
-                        <span className="mb-1 text-[10px] font-bold text-slate-600 lg:text-[11px]">{bar.percent}%</span>
-                        <div className="relative flex h-28 w-full items-end overflow-hidden rounded border border-slate-200 bg-slate-100 lg:h-36">
-                          <div
-                            className="w-full rounded-b bg-[#86EFAC] transition-all duration-500"
-                            style={{
-                              height: `${bar.percent}%`,
-                              backgroundColor: index % 2 === 0 ? "rgb(168, 207, 223)" : "rgb(114, 158, 179)",
-                            }}
-                          />
+                  {recentResults.length ? (
+                    <div className="flex h-40 items-end justify-around gap-1.5 border-b border-slate-200 px-2 pb-2 lg:h-48 lg:gap-2 lg:px-4">
+                      {recentResults.map((result, index) => (
+                        <div key={result.id} className="group flex h-full max-w-[56px] flex-1 flex-col items-center justify-end">
+                          <span className="mb-1 text-[10px] font-bold text-slate-600 lg:text-[11px]">{result.percent}%</span>
+                          <div className="relative flex h-28 w-full items-end overflow-hidden rounded border border-slate-200 bg-slate-100 lg:h-36">
+                            <div
+                              className="w-full rounded-b bg-[#86EFAC] transition-all duration-500"
+                              style={{
+                                height: `${Math.max(result.percent, 3)}%`,
+                                backgroundColor: index % 2 === 0 ? "rgb(168, 207, 223)" : "rgb(114, 158, 179)",
+                              }}
+                            />
+                          </div>
+                          <span className="mt-1.5 text-[9px] font-medium text-slate-500 lg:mt-2 lg:text-[11px]">
+                            {new Date(result.created_at).toLocaleDateString("id-ID", { day: "2-digit", month: "short" })}
+                          </span>
                         </div>
-                        <span className="mt-1.5 text-[9px] font-medium text-slate-500 lg:mt-2 lg:text-[11px]">{bar.label}</span>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex h-40 items-center justify-center border-b border-slate-200 px-4 text-center text-xs text-slate-500 lg:h-48">
+                      {activityError || "Selesaikan quiz pertama untuk melihat grafik performa Anda."}
+                    </div>
+                  )}
                 </div>
               </div>
 
               <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs">
                 <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600 lg:text-xs">
                   <span className="text-amber-500">✨</span>
-                  <span><span className="lg:hidden">Terbaik:</span><span className="hidden lg:inline">Nilai terbaik terakhir:</span> <strong className="text-slate-900">100%</strong></span>
+                  <span><span className="lg:hidden">Terbaik:</span><span className="hidden lg:inline">Nilai terbaik terakhir:</span> <strong className="text-slate-900">{homeActivity ? `${bestRecentScore}%` : "—"}</strong></span>
                 </div>
                 <a className="flex items-center gap-1 text-xs font-bold hover:underline" href="/latihan" style={{ color: "rgb(82, 128, 149)" }}>
                   <span>Latihan lagi</span>
@@ -293,6 +327,7 @@ export default function HomePage() {
               {!courseRequiresLogin && <p className="mb-2 text-[11px] text-slate-500">
                 {courseProgress.completedIds.length} materi selesai
                 {courseProgress.lastOpenedId !== null ? " · terakhir dibuka" : ""}
+                {homeActivity ? ` · ${homeActivity.courseVisits} kali dibuka` : ""}
               </p>}
 
               {courseMaterials === null || !courseProgressReady ? (
@@ -343,25 +378,36 @@ export default function HomePage() {
               </div>
 
               <div className="divide-y divide-slate-100" data-purpose="quiz-history-list">
-                {quizHistory.map(({ title, meta, score, strong }) => (
-                  <div key={`${title}-${score}`} className="-mx-1 flex items-center justify-between rounded-lg px-1 py-2.5 transition-colors hover:bg-slate-50/50 lg:-mx-2 lg:px-2 lg:py-3">
-                    <div className="space-y-0.5">
-                      <p className="text-xs font-bold text-slate-800">{title}</p>
-                      <p className="text-[11px] text-slate-400">{meta}</p>
+                {homeActivity?.results.length ? homeActivity.results.slice(0, 5).map((result) => {
+                  const graded = Boolean(result.is_graded);
+                  return (
+                    <div key={result.id} className="-mx-1 flex items-center justify-between rounded-lg px-1 py-2.5 transition-colors hover:bg-slate-50/50 lg:-mx-2 lg:px-2 lg:py-3">
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-bold text-slate-800">
+                          {result.category_name || "Latihan"} · {graded ? `${result.correct_answers}/${result.total} benar` : "Menunggu penilaian"}
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          {result.incorrect_answers} salah · {result.unanswered_answers} tidak dijawab · {new Date(result.created_at).toLocaleString("id-ID")}
+                        </p>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <span
+                          className={[
+                            "inline-block w-16 rounded-md border px-0 py-1 text-center text-xs font-extrabold",
+                            graded ? "border-[#B2D7E6] bg-[#EBF8FA] text-[#437188]" : "border-slate-200 bg-slate-100 text-slate-600",
+                          ].join(" ")}
+                          style={graded ? { backgroundColor: "rgb(235, 248, 250)", color: "rgb(82, 128, 149)", borderColor: "rgb(178, 215, 230)" } : undefined}
+                        >
+                          {graded ? `${result.percent}%` : "Menunggu"}
+                        </span>
+                      </div>
                     </div>
-                    <div className="shrink-0 text-right">
-                      <span
-                        className={[
-                          "inline-block w-16 rounded-md border px-0 py-1 text-center text-xs font-extrabold",
-                          strong ? "border-[#B2D7E6] bg-[#EBF8FA] text-[#437188]" : "border-slate-200 bg-slate-100 text-slate-600",
-                        ].join(" ")}
-                        style={strong ? { backgroundColor: "rgb(235, 248, 250)", color: "rgb(82, 128, 149)", borderColor: "rgb(178, 215, 230)" } : undefined}
-                      >
-                        {score}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                  );
+                }) : (
+                  <p className="py-7 text-center text-xs text-slate-500">
+                    {activityError || "Belum ada riwayat quiz."}
+                  </p>
+                )}
               </div>
             </div>
           </section>

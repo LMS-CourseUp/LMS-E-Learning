@@ -19,7 +19,7 @@ function usernameFromGoogleEmail(email: string) {
 function roleHome(role: CompletedUser["role"]) {
   if (role === "developer_admin") return "/developer-admin/dashboard";
   if (role === "teacher_admin") return "/teacher-admin/dashboard";
-  return "/dashboard";
+  return "/";
 }
 
 export default function CompleteProfilePage() {

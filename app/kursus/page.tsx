@@ -30,21 +30,27 @@ export default function KursusPage() {
 
   useEffect(() => {
     let active = true;
-    Promise.resolve().then(() => {
-      if (!active) return;
-      try {
-        const savedName = window.localStorage.getItem("courseup_user_name");
-        if (savedName) setCurrentUserName(savedName);
-      } catch {
-        setProgressError("Pengaturan profil tidak dapat dibaca di perangkat ini.");
-      }
-    });
+    apiRequest<{ user: { id: number; username: string; full_name: string } }>("/api/v1/auth/me")
+      .then(({ user }) => {
+        if (!active) return;
+        setCurrentUserName(user.full_name || user.username);
+        try {
+          setProgress(readCourseProgress(user.id));
+        } catch {
+          setProgressError("Progress belajar tidak dapat dibaca di perangkat ini.");
+        }
+      })
+      .catch((requestError: ApiError) => {
+        if (!active) return;
+        if (requestError.status === 401) router.replace("/login");
+        else setProgressError(requestError.message);
+      });
     return () => { active = false; };
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     let active = true;
-    apiRequest<{ materials: CourseMaterial[] }>("/api/v1/courses")
+    apiRequest<{ materials: CourseMaterial[] }>("/api/v1/courses?trackVisit=1")
       .then(({ materials: items }) => {
         if (active) setMaterials(items);
       })
@@ -56,19 +62,6 @@ export default function KursusPage() {
 
     return () => { active = false; };
   }, [router]);
-
-  useEffect(() => {
-    let active = true;
-    Promise.resolve().then(() => {
-      if (!active) return;
-      try {
-        setProgress(readCourseProgress());
-      } catch {
-        setProgressError("Progress belajar tidak dapat dibaca di perangkat ini.");
-      }
-    });
-    return () => { active = false; };
-  }, []);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {

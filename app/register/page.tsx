@@ -28,7 +28,7 @@ export default function RegisterPage() {
     setError("");
     try {
       await apiRequest("/api/v1/auth/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...fields, terms: fields.terms === "on" }) });
-      router.push("/dashboard");
+      router.push("/");
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Gagal membuat akun.");
     } finally {
