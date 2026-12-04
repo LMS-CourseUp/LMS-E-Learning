@@ -1,4 +1,5 @@
-import { getRequestUser, type User } from "@/lib/auth";
+import { getRequestUser } from "@/lib/auth";
+import { isDeveloperAdmin } from "@/lib/admin-roles";
 import { queryRows } from "@/lib/db";
 import { json } from "@/lib/http";
 
@@ -8,7 +9,7 @@ export const dynamic = "force-dynamic";
 async function roleGuard(request: Request) {
   const user = await getRequestUser(request);
   if (!user) return { response: json({ error: "Silakan masuk terlebih dahulu." }, 401) };
-  if (user.role !== "admin") return { response: json({ error: "Akses tidak diizinkan." }, 403) };
+  if (!isDeveloperAdmin(user.role)) return { response: json({ error: "Akses tidak diizinkan." }, 403) };
   return { user };
 }
 

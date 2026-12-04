@@ -1,194 +1,199 @@
 "use client";
 
+import { upload as uploadBlob } from "@vercel/blob/client";
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { BookOpenText, ChevronDown, FileText, House, LogOut, NotebookText, Upload, UserRound } from "lucide-react";
 import { apiRequest } from "@/lib/browser-api";
 import MobileStudentNavigation from "@/components/layout/mobile-student-navigation";
 
-type ProfileIdentity = {
+type ProfileUser = {
+  id: number;
   username: string;
   full_name: string;
+  email: string;
+  profile_photo: string;
+  gender: "Perempuan" | "Laki-laki" | null;
+  birth_place: string | null;
+  birth_date: string | null;
+  address: string | null;
+  phone: string | null;
 };
 
 type ProfileForm = {
-  namaLengkap: string;
-  nisNisn: string;
-  jenisKelamin: string;
-  tempatLahir: string;
-  tanggalLahir: string;
+  fullName: string;
+  gender: "" | "Perempuan" | "Laki-laki";
+  birthPlace: string;
+  birthDate: string;
   email: string;
-  alamatLengkap: string;
-  noTelepon: string;
+  address: string;
+  phone: string;
 };
 
 const defaultProfile: ProfileForm = {
-  namaLengkap: "",
-  nisNisn: "",
-  jenisKelamin: "",
-  tempatLahir: "",
-  tanggalLahir: "",
+  fullName: "",
+  gender: "",
+  birthPlace: "",
+  birthDate: "",
   email: "",
-  alamatLengkap: "",
-  noTelepon: "",
+  address: "",
+  phone: "",
 };
 
+function formFromUser(user: ProfileUser): ProfileForm {
+  return {
+    fullName: user.full_name ?? "",
+    gender: user.gender ?? "",
+    birthPlace: user.birth_place ?? "",
+    birthDate: user.birth_date ?? "",
+    email: user.email ?? "",
+    address: user.address ?? "",
+    phone: user.phone ?? "",
+  };
+}
+
 export default function MyProfilePage() {
+  const router = useRouter();
   const [form, setForm] = useState<ProfileForm>(defaultProfile);
+  const [initialForm, setInitialForm] = useState<ProfileForm>(defaultProfile);
+  const [user, setUser] = useState<ProfileUser | null>(null);
   const [accountName, setAccountName] = useState("user CourseUp");
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [photoData, setPhotoData] = useState<string | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [initialPhoto, setInitialPhoto] = useState<string | null>(null);
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [selectedFileName, setSelectedFileName] = useState("JPG, PNG, atau WebP (Maks 2MB)");
   const [error, setError] = useState("");
-  const [submitState, setSubmitState] = useState("Simpan Profil");
-  const [saveSucceeded, setSaveSucceeded] = useState(false);
+  const [success, setSuccess] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const storedAccountName = window.localStorage.getItem("courseup_username");
-    if (storedAccountName?.trim()) setAccountName(storedAccountName.trim());
-
-    const savedName = window.localStorage.getItem("courseup_user_name");
-    const savedEmail = window.localStorage.getItem("courseup_user_email");
-    const savedNis = window.localStorage.getItem("courseup_user_nis");
-    const savedJk = window.localStorage.getItem("courseup_user_jk");
-    const savedTempatLahir = window.localStorage.getItem("courseup_user_tempat");
-    const savedTanggalLahir = window.localStorage.getItem("courseup_user_tgl");
-    const savedPhone = window.localStorage.getItem("courseup_user_phone");
-    const savedPhoto = window.localStorage.getItem("courseup_user_photo");
-
-    setForm((current) => ({
-      ...current,
-      namaLengkap: savedName || current.namaLengkap,
-      email: savedEmail || current.email,
-      nisNisn: savedNis || current.nisNisn,
-      jenisKelamin: savedJk || current.jenisKelamin,
-      tempatLahir: savedTempatLahir || current.tempatLahir,
-      tanggalLahir: savedTanggalLahir || current.tanggalLahir,
-      noTelepon: savedPhone || current.noTelepon,
-    }));
-
-    if (savedPhoto) {
-      setPhotoData(savedPhoto);
-      setSelectedFileName("Foto tersimpan");
-    }
-
-    apiRequest<{ user: ProfileIdentity }>("/api/v1/auth/me")
-      .then(({ user }) => {
-        const identityName = user.full_name.trim() || user.username.trim();
-        if (identityName) setAccountName(identityName);
+    apiRequest<{ user: ProfileUser }>("/api/v1/profile")
+      .then(({ user: profile }) => {
+        const nextForm = formFromUser(profile);
+        setUser(profile);
+        setForm(nextForm);
+        setInitialForm(nextForm);
+        setAccountName(profile.full_name.trim() || profile.username);
+        setPhotoPreview(profile.profile_photo || null);
+        setInitialPhoto(profile.profile_photo || null);
+        if (profile.profile_photo) setSelectedFileName("Foto tersimpan");
       })
       .catch((requestError: unknown) => {
-        if (!(requestError instanceof Error) || !("status" in requestError) || requestError.status !== 401) {
-          console.error("Gagal memuat identitas pengguna:", requestError);
+        if ((requestError as { status?: number }).status === 401) {
+          router.replace("/login?next=%2Fprofile");
+          return;
         }
-      });
-  }, []);
+        setError(requestError instanceof Error ? requestError.message : "Profil gagal dimuat.");
+      })
+      .finally(() => setLoading(false));
+  }, [router]);
+
+  useEffect(() => {
+    if (!photoPreview?.startsWith("blob:")) return;
+    return () => URL.revokeObjectURL(photoPreview);
+  }, [photoPreview]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       const target = event.target as Element | null;
       const button = document.getElementById("profileDropdownBtn");
       const menu = document.getElementById("profileDropdownMenu");
-      if (!button?.contains(target) && !menu?.contains(target)) {
-        setDropdownOpen(false);
-      }
+      if (!button?.contains(target) && !menu?.contains(target)) setDropdownOpen(false);
     };
-
     document.addEventListener("click", handleClickOutside);
     return () => document.removeEventListener("click", handleClickOutside);
   }, []);
 
   const headerInitial = useMemo(() => {
-    const name = form.namaLengkap.trim() || accountName.trim();
+    const name = form.fullName.trim() || accountName.trim();
     return name ? name.charAt(0).toUpperCase() : "U";
-  }, [accountName, form.namaLengkap]);
+  }, [accountName, form.fullName]);
 
-  const handleFieldChange = (field: keyof ProfileForm, value: string) => {
+  function handleFieldChange(field: keyof ProfileForm, value: string) {
     setForm((current) => ({ ...current, [field]: value }));
-  };
+  }
 
-  const handlePhotoSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+  function handlePhotoSelect(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
-
-    const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
-    if (!allowedTypes.includes(file.type)) {
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
       setError("Format file tidak didukung. Harap pilih file JPG, PNG, atau WebP.");
       return;
     }
-
     if (file.size > 2 * 1024 * 1024) {
-      setError("Ukuran file melebihi 2 MB. Silakan pilih foto dengan ukuran lebih kecil.");
+      setError("Ukuran file melebihi 2 MB. Silakan pilih foto yang lebih kecil.");
       return;
     }
-
     setError("");
-    const reader = new FileReader();
-    reader.onload = (loadEvent) => {
-      const dataUrl = String(loadEvent.target?.result || "");
-      setPhotoData(dataUrl);
-      setSelectedFileName(`${file.name} (${(file.size / 1024).toFixed(1)} KB)`);
-      window.localStorage.setItem("courseup_user_photo", dataUrl);
-    };
-    reader.readAsDataURL(file);
-  };
+    setSuccess("");
+    setPhotoFile(file);
+    setPhotoPreview(URL.createObjectURL(file));
+    setSelectedFileName(`${file.name} (${(file.size / 1024).toFixed(1)} KB)`);
+  }
 
-  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const normalizedName = form.namaLengkap.trim();
-    const normalizedEmail = form.email.trim();
-
-    if (!normalizedName || !normalizedEmail) {
-      setError("Nama lengkap dan email tidak boleh kosong.");
-      return;
-    }
-
-    window.localStorage.setItem("courseup_user_name", normalizedName);
-    window.localStorage.setItem("courseup_user_email", normalizedEmail);
-    window.localStorage.setItem("courseup_user_nis", form.nisNisn.trim());
-    window.localStorage.setItem("courseup_user_jk", form.jenisKelamin);
-    window.localStorage.setItem("courseup_user_tempat", form.tempatLahir.trim());
-    window.localStorage.setItem("courseup_user_tgl", form.tanggalLahir);
-    window.localStorage.setItem("courseup_user_phone", form.noTelepon.trim());
-
+    if (!user) return;
+    setBusy(true);
     setError("");
-    setSaveSucceeded(true);
-    setSubmitState("✓ Profil Berhasil Disimpan!");
-    window.setTimeout(() => {
-      setSaveSucceeded(false);
-      setSubmitState("Simpan Profil");
-    }, 2500);
-  };
+    setSuccess("");
+    try {
+      let photoUrl: string | undefined;
+      if (photoFile) {
+        const filename = photoFile.name.replace(/[^a-zA-Z0-9._-]/g, "").slice(-100) || "profile-photo";
+        const blob = await uploadBlob(`profiles/${user.id}/${Date.now()}-${filename}`, photoFile, {
+          access: "public",
+          handleUploadUrl: "/api/v1/blob-upload",
+          clientPayload: JSON.stringify({ purpose: "profile" }),
+        });
+        photoUrl = blob.url;
+      }
 
-  const handleCancel = () => {
-    const savedName = window.localStorage.getItem("courseup_user_name") || defaultProfile.namaLengkap;
-    const savedEmail = window.localStorage.getItem("courseup_user_email") || defaultProfile.email;
-    const savedNis = window.localStorage.getItem("courseup_user_nis") || defaultProfile.nisNisn;
-    const savedJk = window.localStorage.getItem("courseup_user_jk") || defaultProfile.jenisKelamin;
-    const savedTempatLahir = window.localStorage.getItem("courseup_user_tempat") || defaultProfile.tempatLahir;
-    const savedTanggalLahir = window.localStorage.getItem("courseup_user_tgl") || defaultProfile.tanggalLahir;
-    const savedPhone = window.localStorage.getItem("courseup_user_phone") || defaultProfile.noTelepon;
-    const savedPhoto = window.localStorage.getItem("courseup_user_photo");
-
-    setForm({
-      namaLengkap: savedName,
-      email: savedEmail,
-      nisNisn: savedNis,
-      jenisKelamin: savedJk,
-      tempatLahir: savedTempatLahir,
-      tanggalLahir: savedTanggalLahir,
-      alamatLengkap: form.alamatLengkap,
-      noTelepon: savedPhone,
-    });
-
-    if (savedPhoto) {
-      setPhotoData(savedPhoto);
-    } else {
-      setPhotoData(null);
+      const result = await apiRequest<{ user: ProfileUser }>("/api/v1/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          full_name: form.fullName,
+          gender: form.gender,
+          birth_place: form.birthPlace,
+          birth_date: form.birthDate,
+          email: form.email,
+          address: form.address,
+          phone: form.phone,
+          ...(photoUrl ? { profile_photo_url: photoUrl } : {}),
+        }),
+      });
+      const nextForm = formFromUser(result.user);
+      setUser(result.user);
+      setForm(nextForm);
+      setInitialForm(nextForm);
+      setAccountName(result.user.full_name.trim() || result.user.username);
+      setPhotoPreview(result.user.profile_photo || null);
+      setInitialPhoto(result.user.profile_photo || null);
+      setPhotoFile(null);
+      setSelectedFileName(result.user.profile_photo ? "Foto tersimpan" : "JPG, PNG, atau WebP (Maks 2MB)");
+      setSuccess("Profil berhasil disimpan.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Profil gagal disimpan.");
+    } finally {
+      setBusy(false);
     }
+  }
+
+  function handleCancel() {
+    setForm(initialForm);
+    setPhotoPreview(initialPhoto);
+    setPhotoFile(null);
+    setSelectedFileName(initialPhoto ? "Foto tersimpan" : "JPG, PNG, atau WebP (Maks 2MB)");
     setError("");
-  };
+    setSuccess("");
+  }
+
+  if (loading) return <div className="page-loading">Memuat profil...</div>;
 
   return (
     <main className="profile-page">
@@ -216,46 +221,34 @@ export default function MyProfilePage() {
 
       <div className="profile-main">
         <MobileStudentNavigation activePage="profile" />
-
         <header className="profile-topbar">
           <div className="profile-breadcrumb">
-            <span>
-                Ruang Belajar Anda
-            </span>
+            <span>Ruang Belajar Anda</span>
             <span className="profile-breadcrumb-separator">/</span>
             <span className="profile-breadcrumb-current">My Profile Siswa</span>
           </div>
-
           <div className="profile-menu-anchor">
-              <button
-                id="profileDropdownBtn"
-                type="button"
-                onClick={() => setDropdownOpen((value) => !value)}
-                aria-label={`Profil ${form.namaLengkap || "siswa"}`}
-                aria-expanded={dropdownOpen}
-                aria-controls="profileDropdownMenu"
-                className="relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-2 border-slate-200 bg-slate-100 p-0.5 shadow-sm transition-all hover:border-[#527F95] focus:outline-none focus:ring-2 focus:ring-[#527F95]/20"
-              >
-                <span className="flex h-full w-full items-center justify-center rounded-full bg-[#527F95] text-xs font-bold tracking-wider text-white" style={{ backgroundColor: "rgb(114, 158, 179)" }}>
-                  {headerInitial}
-                </span>
-              </button>
-
-              <div
-                id="profileDropdownMenu"
-                className={[
-                  "profile-dropdown",
-                  dropdownOpen ? "is-open" : "",
-                ].join(" ")}
-                aria-hidden={!dropdownOpen}
-              >
-                <div className="p-1.5">
-                  <Link href="/login" className="flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-50">
-                    <LogOut className="h-4 w-4 text-rose-500" />
-                    <span>Logout</span>
-                  </Link>
-                </div>
+            <button
+              id="profileDropdownBtn"
+              type="button"
+              onClick={() => setDropdownOpen((value) => !value)}
+              aria-label={`Profil ${form.fullName || "siswa"}`}
+              aria-expanded={dropdownOpen}
+              aria-controls="profileDropdownMenu"
+              className="relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-2 border-slate-200 bg-slate-100 p-0.5 shadow-sm transition-all hover:border-[#527F95] focus:outline-none focus:ring-2 focus:ring-[#527F95]/20"
+            >
+              <span className="flex h-full w-full items-center justify-center rounded-full bg-[#527F95] text-xs font-bold tracking-wider text-white" style={{ backgroundColor: "rgb(114, 158, 179)" }}>
+                {headerInitial}
+              </span>
+            </button>
+            <div id="profileDropdownMenu" className={`profile-dropdown${dropdownOpen ? " is-open" : ""}`} aria-hidden={!dropdownOpen}>
+              <div className="p-1.5">
+                <Link href="/login" className="flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-50">
+                  <LogOut className="h-4 w-4 text-rose-500" />
+                  <span>Logout</span>
+                </Link>
               </div>
+            </div>
           </div>
         </header>
 
@@ -264,142 +257,71 @@ export default function MyProfilePage() {
             <form className="profile-form" onSubmit={handleSubmit}>
               <div className="profile-intro">
                 <div className="profile-avatar">
-                  {photoData ? (
-                    <Image src={photoData} alt="Foto profil" width={80} height={80} unoptimized className="profile-avatar-photo" />
-                  ) : (
-                    <span>{headerInitial}</span>
-                  )}
+                  {photoPreview
+                    ? <Image src={photoPreview} alt="Foto profil" width={80} height={80} unoptimized className="profile-avatar-photo" />
+                    : <span>{headerInitial}</span>}
                 </div>
-                <h1>{form.namaLengkap || "Nama Pengguna"}</h1>
+                <h1>{form.fullName || "Nama Pengguna"}</h1>
               </div>
+
+              {error && <p className="profile-error" role="alert">{error}</p>}
+              {success && <p className="status" role="status">{success}</p>}
 
               <div className="profile-fields">
                 <div className="profile-field">
-                  <label htmlFor="namaLengkap" className="profile-label">Nama Lengkap</label>
-                  <input
-                    id="namaLengkap"
-                    type="text"
-                    value={form.namaLengkap}
-                    onChange={(event) => handleFieldChange("namaLengkap", event.target.value)}
-                    className="profile-input"
-                    placeholder="Masukkan Nama Lengkap...."
-                    required
-                  />
+                  <label htmlFor="fullName" className="profile-label">Nama Lengkap</label>
+                  <input id="fullName" type="text" value={form.fullName} onChange={(event) => handleFieldChange("fullName", event.target.value)} className="profile-input" placeholder="Masukkan Nama Lengkap..." maxLength={150} required />
                 </div>
-
-                <div className="profile-field">
-                  <label htmlFor="nisNisn" className="profile-label">NIS / NISN</label>
-                  <input
-                    id="nisNisn"
-                    type="text"
-                    value={form.nisNisn}
-                    onChange={(event) => handleFieldChange("nisNisn", event.target.value)}
-                    className="profile-input"
-                    placeholder="Masukkan NIS / NISN...."
-                    required
-                  />
-                </div>
-
                 <div className="profile-field">
                   <label htmlFor="jenisKelamin" className="profile-label">Jenis Kelamin</label>
                   <div className="profile-select-wrap">
-                    <select
-                      id="jenisKelamin"
-                      value={form.jenisKelamin}
-                      onChange={(event) => handleFieldChange("jenisKelamin", event.target.value)}
-                      className="profile-input profile-select"
-                    >
-                      <option value="" disabled>Pilih Jenis Kelamin</option>
+                    <select id="jenisKelamin" value={form.gender} onChange={(event) => handleFieldChange("gender", event.target.value)} className="profile-input profile-select">
+                      <option value="">Pilih Jenis Kelamin</option>
                       <option value="Perempuan">Perempuan</option>
                       <option value="Laki-laki">Laki-laki</option>
                     </select>
                     <ChevronDown className="profile-select-icon" />
                   </div>
                 </div>
-
                 <div className="profile-field">
-                  <label htmlFor="tempatLahir" className="profile-label">Tempat Lahir</label>
-                  <input
-                    id="tempatLahir"
-                    type="text"
-                    value={form.tempatLahir}
-                    onChange={(event) => handleFieldChange("tempatLahir", event.target.value)}
-                    className="profile-input"
-                    placeholder="Masukkan Tempat Lahir..."
-                  />
+                  <label htmlFor="birthPlace" className="profile-label">Tempat Lahir</label>
+                  <input id="birthPlace" type="text" value={form.birthPlace} onChange={(event) => handleFieldChange("birthPlace", event.target.value)} className="profile-input" placeholder="Masukkan Tempat Lahir..." maxLength={150} />
                 </div>
-
                 <div className="profile-field">
-                  <label htmlFor="tanggalLahir" className="profile-label">Tanggal Lahir</label>
-                  <input
-                    id="tanggalLahir"
-                    type="date"
-                    value={form.tanggalLahir}
-                    onChange={(event) => handleFieldChange("tanggalLahir", event.target.value)}
-                    className="profile-input"
-                  />
+                  <label htmlFor="birthDate" className="profile-label">Tanggal Lahir</label>
+                  <input id="birthDate" type="date" value={form.birthDate} onChange={(event) => handleFieldChange("birthDate", event.target.value)} className="profile-input" />
                 </div>
-
                 <div className="profile-field">
                   <label htmlFor="email" className="profile-label">Email</label>
-                  <input
-                    id="email"
-                    type="email"
-                    value={form.email}
-                    onChange={(event) => handleFieldChange("email", event.target.value)}
-                    className="profile-input"
-                    placeholder="Masukkan Email..."
-                    required
-                  />
+                  <input id="email" type="email" value={form.email} onChange={(event) => handleFieldChange("email", event.target.value)} className="profile-input" placeholder="Masukkan Email..." maxLength={150} required />
                 </div>
-
                 <div className="profile-field">
-                  <label htmlFor="alamatLengkap" className="profile-label">Alamat Lengkap</label>
-                  <input
-                    id="alamatLengkap"
-                    type="text"
-                    value={form.alamatLengkap}
-                    onChange={(event) => handleFieldChange("alamatLengkap", event.target.value)}
-                    className="profile-input"
-                    placeholder="Masukkan Alamat Lengkap..."
-                  />
-                </div>
-
-                <div className="profile-field">
-                  <label htmlFor="fotoInput" className="profile-label">Foto Profil</label>
+                  <label htmlFor="profilePhoto" className="profile-label">Foto Profil</label>
                   <div className="profile-upload-row">
-                    <label htmlFor="fotoInput" className="profile-upload-button">
-                      <Upload className="profile-upload-icon" />
-                      <span>Pilih Foto</span>
-                    </label>
-                    <input id="fotoInput" type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handlePhotoSelect} />
+                    <label htmlFor="profilePhoto" className="profile-upload-button"><Upload className="profile-upload-icon" /><span>Pilih Foto</span></label>
+                    <input id="profilePhoto" type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handlePhotoSelect} />
                     <span className="profile-file-name">{selectedFileName}</span>
                   </div>
-                  {error ? <p className="profile-error">{error}</p> : null}
                 </div>
-
                 <div className="profile-field">
-                  <label htmlFor="noTelepon" className="profile-label">Nomor Telepon</label>
-                  <input
-                    id="noTelepon"
-                    type="tel"
-                    value={form.noTelepon}
-                    onChange={(event) => handleFieldChange("noTelepon", event.target.value)}
-                    className="profile-input"
-                    placeholder="Masukkan Nomor Telepon..."
-                  />
+                  <label htmlFor="address" className="profile-label">Alamat Lengkap</label>
+                  <input id="address" type="text" value={form.address} onChange={(event) => handleFieldChange("address", event.target.value)} className="profile-input" placeholder="Masukkan Alamat Lengkap..." maxLength={2000} />
+                </div>
+                <div className="profile-field">
+                  <label htmlFor="phone" className="profile-label">Nomor Telepon</label>
+                  <input id="phone" type="tel" value={form.phone} onChange={(event) => handleFieldChange("phone", event.target.value)} className="profile-input" placeholder="Masukkan Nomor Telepon..." maxLength={30} />
                 </div>
               </div>
 
               <div className="profile-form-footer">
                 <p>Pastikan seluruh data diri Anda telah sesuai dengan dokumen resmi kesiswaan.</p>
                 <div className="profile-form-actions">
-                  <button type="button" onClick={handleCancel} className="profile-cancel-button">Batal</button>
-                  <button type="submit" id="simpanProfilBtn" className={`profile-save-button${saveSucceeded ? " is-saved" : ""}`}>
+                  <button type="button" onClick={handleCancel} className="profile-cancel-button" disabled={busy}>Batal</button>
+                  <button type="submit" id="simpanProfilBtn" className={`profile-save-button${success ? " is-saved" : ""}`} disabled={busy}>
                     <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.2" viewBox="0 0 24 24">
                       <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
-                    <span>{submitState}</span>
+                    <span>{busy ? "Menyimpan..." : success ? "Profil Tersimpan" : "Simpan Profil"}</span>
                   </button>
                 </div>
               </div>

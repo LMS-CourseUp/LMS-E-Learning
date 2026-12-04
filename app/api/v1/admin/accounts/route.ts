@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs";
 import { randomUUID } from "node:crypto";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { getRequestUser } from "@/lib/auth";
+import { isDeveloperAdmin } from "@/lib/admin-roles";
 import { execute, queryRows, transaction } from "@/lib/db";
 import { json, readJson, safeString } from "@/lib/http";
 
@@ -13,7 +14,7 @@ const maxBulkDelete = 1000;
 async function roleGuard(request: Request) {
   const user = await getRequestUser(request);
   if (!user) return { response: json({ error: "Silakan masuk terlebih dahulu." }, 401) };
-  if (user.role !== "admin") return { response: json({ error: "Akses tidak diizinkan." }, 403) };
+  if (!isDeveloperAdmin(user.role)) return { response: json({ error: "Akses tidak diizinkan." }, 403) };
   return { user };
 }
 
@@ -27,12 +28,13 @@ export async function GET(request: Request) {
     if (guard.response) return guard.response;
 
     await execute("UPDATE users SET account_uuid = UUID() WHERE account_uuid IS NULL");
-    const accounts = await queryRows<(RowDataPacket & { id: number })[]>(
-      "SELECT id, account_uuid AS uuid, username, email, full_name, profile_photo, role, account_status, last_active_at, created_at FROM users ORDER BY created_at DESC",
+    const accounts = await queryRows<(RowDataPacket & { id: number; google_subject: string | null })[]>(
+      "SELECT id, account_uuid AS uuid, username, email, full_name, profile_photo, role, account_status, last_active_at, created_at, google_subject FROM users ORDER BY created_at DESC",
     );
     return json({
-      accounts: accounts.map(({ id, ...account }) => ({
+      accounts: accounts.map(({ id, google_subject, ...account }) => ({
         ...account,
+        login_method: google_subject ? "google" : "courseup",
         is_current_user: Number(id) === guard.user.id,
       })),
     });
@@ -64,7 +66,7 @@ export async function DELETE(request: Request) {
       const [accounts] = await connection.execute<(RowDataPacket & {
         id: number;
         uuid: string;
-        role: "admin" | "student";
+        role: "developer_admin" | "teacher_admin" | "student";
         account_status: "active" | "suspended";
       })[]>(
         `SELECT id, account_uuid AS uuid, role, account_status FROM users WHERE account_uuid IN (${placeholders}) FOR UPDATE`,
@@ -75,9 +77,9 @@ export async function DELETE(request: Request) {
       if (accounts.some((account) => Number(account.id) === guard.user.id)) return { error: "self" as const };
 
       const [activeAdmins] = await connection.execute<(RowDataPacket & { id: number })[]>(
-        "SELECT id FROM users WHERE role = 'admin' AND account_status = 'active' FOR UPDATE",
+        "SELECT id FROM users WHERE role = 'developer_admin' AND account_status = 'active' FOR UPDATE",
       );
-      const selectedActiveAdmins = accounts.filter((account) => account.role === "admin" && account.account_status === "active").length;
+      const selectedActiveAdmins = accounts.filter((account) => account.role === "developer_admin" && account.account_status === "active").length;
       if (activeAdmins.length <= selectedActiveAdmins) return { error: "last_admin" as const };
 
       const [deleteResult] = await connection.execute<ResultSetHeader>(
@@ -94,7 +96,7 @@ export async function DELETE(request: Request) {
     if ("error" in result) {
       if (result.error === "missing") return json({ error: "Sebagian akun tidak ditemukan; tidak ada akun yang dihapus." }, 404);
       if (result.error === "self") return json({ error: "Akun yang sedang digunakan tidak dapat dihapus." }, 422);
-      return json({ error: "Penghapusan dibatalkan agar minimal satu admin aktif tetap tersedia." }, 422);
+      return json({ error: "Penghapusan dibatalkan agar minimal satu Developer Admin aktif tetap tersedia." }, 422);
     }
 
     return json({ success: true, ...result });
@@ -116,7 +118,7 @@ export async function POST(request: Request) {
     const password = safeString(body?.password, 256);
     const role = String(body?.role ?? "student");
 
-    if (!username || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 8 || !["student", "admin"].includes(role)) {
+    if (!username || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 8 || !["student", "teacher_admin", "developer_admin"].includes(role)) {
       return json({ error: "Username, email, password, dan role wajib valid." }, 422);
     }
 

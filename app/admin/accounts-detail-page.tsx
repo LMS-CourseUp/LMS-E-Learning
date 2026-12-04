@@ -9,6 +9,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { MotionButton } from "@/components/ui/motion";
 import { apiRequest } from "@/lib/browser-api";
 
+type AccountRole = "developer_admin" | "teacher_admin" | "student";
+
 type Account = {
   id: number;
   uuid: string;
@@ -16,11 +18,18 @@ type Account = {
   email: string;
   full_name: string;
   profile_photo: string;
-  role: "admin" | "student";
+  role: AccountRole;
   account_status: "active" | "suspended";
+  login_method: "google" | "courseup";
   last_active_at: string | null;
   created_at: string;
 };
+
+function roleLabel(role: AccountRole) {
+  if (role === "developer_admin") return "Developer Admin";
+  if (role === "teacher_admin") return "Teacher Admin";
+  return "Student";
+}
 
 function formatAccountDate(value: string | null, withTime = false) {
   if (!value) return "Belum pernah login";
@@ -62,13 +71,13 @@ export default function AccountDetailPage({ uuid, initiallyEditing }: { uuid: st
     setNotice("");
     setRecentlySetPassword(null);
     setEditing(true);
-    router.push(`/admin/akun/detail/${encodeURIComponent(uuid)}?edit=account`);
+    router.push(`/developer-admin/akun/detail/${encodeURIComponent(uuid)}?edit=account`);
   }
 
   function cancelEditing() {
     setEditing(false);
     setShowNewPassword(false);
-    router.replace(`/admin/akun/detail/${encodeURIComponent(uuid)}`);
+    router.replace(`/developer-admin/akun/detail/${encodeURIComponent(uuid)}`);
   }
 
   async function copyAccountField(label: string, value: string) {
@@ -126,7 +135,7 @@ export default function AccountDetailPage({ uuid, initiallyEditing }: { uuid: st
       setShowNewPassword(false);
       setRecentlySetPassword(password || null);
       setNotice("Perubahan akun berhasil disimpan.");
-      router.replace(`/admin/akun/detail/${encodeURIComponent(uuid)}`);
+      router.replace(`/developer-admin/akun/detail/${encodeURIComponent(uuid)}`);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Akun gagal diperbarui.");
     } finally {
@@ -173,7 +182,7 @@ export default function AccountDetailPage({ uuid, initiallyEditing }: { uuid: st
     setNotice("");
     try {
       await apiRequest(`/api/v1/admin/accounts/${encodeURIComponent(uuid)}`, { method: "DELETE" });
-      router.replace("/admin/akun");
+      router.replace("/developer-admin/akun");
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Akun gagal dihapus.");
       setBusy(false);
@@ -181,11 +190,11 @@ export default function AccountDetailPage({ uuid, initiallyEditing }: { uuid: st
   }
 
   if (loading) return <div className="page-loading" role="status">Memuat detail akun...</div>;
-  if (!account) return <div className="admin-page"><p className="status status-error" role="alert">{error || "Akun tidak ditemukan."}</p><Link className="button button-secondary" href="/admin/akun"><ArrowLeft size={15} />Kembali ke akun</Link></div>;
+  if (!account) return <div className="admin-page"><p className="status status-error" role="alert">{error || "Akun tidak ditemukan."}</p><Link className="button button-secondary" href="/developer-admin/akun"><ArrowLeft size={15} />Kembali ke akun</Link></div>;
 
   return <div className="admin-page">
     <header className="page-heading admin-heading account-detail-heading">
-      <Link href="/admin/akun" className="button button-secondary button-small"><ArrowLeft size={14} />Semua akun</Link>
+      <Link href="/developer-admin/akun" className="button button-secondary button-small"><ArrowLeft size={14} />Semua akun</Link>
       <span className="eyebrow">MANAJEMEN PENGGUNA</span>
       <h1 className="page-title">Detail akun</h1>
       <p className="page-intro">Informasi, status akses, dan pengaturan akun pengguna.</p>
@@ -199,12 +208,13 @@ export default function AccountDetailPage({ uuid, initiallyEditing }: { uuid: st
           ? <Image className="account-detail-avatar" src={account.profile_photo} alt={`Foto profil ${account.full_name || account.username}`} width={100} height={100} unoptimized />
           : <span className="account-detail-avatar account-detail-avatar-empty"><UserRound size={38} /></span>}
         <div className="account-detail-identity">
-          <span className="list-meta">{account.role === "admin" ? "ADMINISTRATOR" : "AKUN SISWA"}</span>
+          <span className="list-meta">{account.role === "developer_admin" ? "DEVELOPER ADMINISTRATOR" : account.role === "teacher_admin" ? "TEACHER ADMINISTRATOR" : "AKUN SISWA"}</span>
           <h2>{account.username}</h2>
           <span>@{account.username}</span>
           <div className="account-tags">
-            <span className={`account-role account-role-${account.role}`}>{account.role === "admin" ? "Admin" : "Student"}</span>
+            <span className={`account-role account-role-${account.role}`}>{roleLabel(account.role)}</span>
             <span className={`account-state account-state-${account.account_status}`}>{account.account_status === "active" ? "Aktif" : "Dinonaktifkan"}</span>
+            <span className={`account-method account-method-${account.login_method}`}>Login: {account.login_method === "google" ? "Google" : "CourseUp"}</span>
           </div>
         </div>
         {!editing && <MotionButton type="button" className="button button-primary account-detail-edit" onClick={beginEditing}><Pencil size={15} />Edit akun</MotionButton>}
@@ -214,7 +224,7 @@ export default function AccountDetailPage({ uuid, initiallyEditing }: { uuid: st
         <label className="field"><span>Nama lengkap</span><input className="input" name="full_name" defaultValue={account.full_name} maxLength={150} /></label>
         <label className="field"><span>Username</span><input className="input" name="username" defaultValue={account.username} required maxLength={100} /></label>
         <label className="field"><span>Email</span><input className="input" name="email" type="email" defaultValue={account.email} required maxLength={150} /></label>
-        <label className="field"><span>Role akun</span><select className="select" name="role" defaultValue={account.role}><option value="student">Student</option><option value="admin">Admin</option></select></label>
+        <label className="field"><span>Role akun</span><select className="select" name="role" defaultValue={account.role}><option value="student">Student</option><option value="teacher_admin">Teacher Admin</option><option value="developer_admin">Developer Admin</option></select></label>
         <label className="field account-detail-password-field"><span>Password baru</span><span className="account-detail-password-input"><input className="input" name="password" type={showNewPassword ? "text" : "password"} minLength={8} maxLength={256} autoComplete="new-password" placeholder="Kosongkan jika tidak ingin mengganti" /><button type="button" aria-label={showNewPassword ? "Sembunyikan password baru" : "Tampilkan password baru"} onClick={() => setShowNewPassword((shown) => !shown)}>{showNewPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></span><small>Password lama tidak dapat ditampilkan karena disimpan dalam bentuk hash. Isi password baru bila ingin meresetnya.</small></label>
         <label className="field form-span"><span>Foto profil · JPG, PNG, WebP · maks. 2 MB</span><input className="input" name="profile_photo" type="file" accept="image/jpeg,image/png,image/webp" /></label>
         <div className="form-span account-detail-form-actions">

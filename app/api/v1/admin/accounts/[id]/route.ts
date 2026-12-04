@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import type { RowDataPacket } from "mysql2";
 import { getRequestUser, type User } from "@/lib/auth";
+import { isDeveloperAdmin } from "@/lib/admin-roles";
 import { execute, queryRows } from "@/lib/db";
 import { json, parseId, readJson, safeString } from "@/lib/http";
 
@@ -10,7 +11,7 @@ export const dynamic = "force-dynamic";
 async function roleGuard(request: Request) {
   const user = await getRequestUser(request);
   if (!user) return { response: json({ error: "Silakan masuk terlebih dahulu." }, 401) };
-  if (user.role !== "admin") return { response: json({ error: "Akses tidak diizinkan." }, 403) };
+  if (!isDeveloperAdmin(user.role)) return { response: json({ error: "Akses tidak diizinkan." }, 403) };
   return { user };
 }
 
@@ -53,12 +54,14 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       account_status: "active" | "suspended";
       last_active_at: string | null;
       created_at: string;
+      google_subject: string | null;
     })[]>(
-      "SELECT id, account_uuid AS uuid, username, email, full_name, profile_photo, role, account_status, last_active_at, created_at FROM users WHERE account_uuid = ? LIMIT 1",
+      "SELECT id, account_uuid AS uuid, username, email, full_name, profile_photo, role, account_status, last_active_at, created_at, google_subject FROM users WHERE account_uuid = ? LIMIT 1",
       [id],
     );
     if (!accounts[0]) return json({ error: "Akun tidak ditemukan." }, 404);
-    return json({ account: accounts[0] });
+    const { google_subject, ...account } = accounts[0];
+    return json({ account: { ...account, login_method: google_subject ? "google" : "courseup" } });
   } catch (error) {
     console.error("Admin account detail error:", error);
     return json({ error: "Permintaan gagal diproses." }, 500);
@@ -84,7 +87,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const password = safeString(body?.password, 256);
     const photo = safeString(body?.profile_photo_url, 2000);
 
-    if (!username || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !["student", "admin"].includes(role) || !["active", "suspended"].includes(accountStatus) || rawPassword.length > 256 || (password.length > 0 && password.length < 8)) {
+    if (!username || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !["student", "teacher_admin", "developer_admin"].includes(role) || !["active", "suspended"].includes(accountStatus) || rawPassword.length > 256 || (password.length > 0 && password.length < 8)) {
       return json({ error: "Data akun tidak valid." }, 422);
     }
 

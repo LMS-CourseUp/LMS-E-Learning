@@ -2,8 +2,10 @@ import nodemailer from "nodemailer";
 import sanitizeHtml from "sanitize-html";
 import type { RowDataPacket } from "mysql2";
 import { getRequestUser } from "@/lib/auth";
+import { isDeveloperAdmin } from "@/lib/admin-roles";
 import { queryRows } from "@/lib/db";
 import { json, readJson, safeString } from "@/lib/http";
+import { getSmtpConfiguration, isEmail } from "@/lib/smtp";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,10 +23,6 @@ type AccountRecipient = RowDataPacket & {
   username: string;
   email: string;
 };
-
-function isEmail(value: string) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
-}
 
 function sanitizeMessageHtml(html: string) {
   return sanitizeHtml(html, {
@@ -48,31 +46,6 @@ function sanitizeMessageHtml(html: string) {
       },
     },
   });
-}
-
-function smtpConfiguration() {
-  const host = process.env.SMTP_HOST?.trim();
-  const port = Number(process.env.SMTP_PORT);
-  const secureValue = process.env.SMTP_SECURE?.toLowerCase();
-  const username = process.env.SMTP_USERNAME?.trim();
-  const password = process.env.SMTP_PASSWORD;
-  const from = process.env.SMTP_FROM?.trim();
-
-  if (!host || !Number.isInteger(port) || port < 1 || port > 65535 ||
-    (secureValue !== "true" && secureValue !== "false") ||
-    !username || !password || !from || !isEmail(from)) {
-    return null;
-  }
-
-  return {
-    host,
-    port,
-    secure: secureValue === "true",
-    username,
-    password,
-    from,
-    fromName: process.env.SMTP_FROM_NAME?.trim() || "CourseUp",
-  };
 }
 
 function getSmtpDiagnostic(error: unknown) {
@@ -102,7 +75,7 @@ export async function POST(request: Request) {
   try {
     const user = await getRequestUser(request);
     if (!user) return json({ error: "Silakan masuk terlebih dahulu." }, 401);
-    if (user.role !== "admin") return json({ error: "Akses tidak diizinkan." }, 403);
+    if (!isDeveloperAdmin(user.role)) return json({ error: "Akses tidak diizinkan." }, 403);
 
     const body = await readJson(request);
     const subject = safeString(body?.subject, 160).replace(/[\r\n]+/g, " ");
@@ -126,7 +99,7 @@ export async function POST(request: Request) {
       }
     }
 
-    const config = smtpConfiguration();
+    const config = getSmtpConfiguration();
     if (!config) {
       return json({ error: "SMTP belum lengkap. Atur SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USERNAME, SMTP_PASSWORD, dan SMTP_FROM di .env.local." }, 503);
     }

@@ -3,21 +3,15 @@
 import { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { BookOpenText, FileText, House, LogOut, Menu, NotebookText, UserRound, X } from "lucide-react";
-
-const navigationItems = [
-  { label: "Beranda", href: "/", icon: House, activePage: "home" },
-  { label: "My Profile", href: "/profile", icon: UserRound, activePage: "profile" },
-  { label: "Kursus Materi", href: "/kursus", icon: BookOpenText, activePage: "courses" },
-  { label: "Latihan Soal", href: "/latihan", icon: NotebookText, activePage: "practice" },
-  { label: "Code Editor", href: "/code", icon: FileText, activePage: null },
-] as const;
+import { LogOut, Menu, UserRound, X } from "lucide-react";
+import { studentNavigationItems, type StudentNavigationPage } from "@/components/layout/student-navigation";
 
 type MobileStudentNavigationProps = {
-  activePage: "home" | "profile" | "courses" | "practice";
+  activePage: StudentNavigationPage;
+  onLogout?: () => void;
 };
 
-export default function MobileStudentNavigation({ activePage }: MobileStudentNavigationProps) {
+export default function MobileStudentNavigation({ activePage, onLogout }: MobileStudentNavigationProps) {
   const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
@@ -84,11 +78,11 @@ export default function MobileStudentNavigation({ activePage }: MobileStudentNav
           </button>
         </div>
         <nav aria-label="Navigasi utama" className="student-mobile-drawer-links">
-          {navigationItems.map(({ label, href, icon: Icon, activePage: itemPage }) => (
+          {studentNavigationItems.map(({ label, href, icon: Icon, activePage: itemPage }) => (
             <Link
               key={href}
               href={href}
-              aria-current={itemPage === activePage ? "page" : undefined}
+              aria-current={itemPage !== null && itemPage === activePage ? "page" : undefined}
               onClick={() => setMenuOpen(false)}
             >
               <Icon />
@@ -97,7 +91,11 @@ export default function MobileStudentNavigation({ activePage }: MobileStudentNav
           ))}
         </nav>
         <div className="student-mobile-drawer-footer">
-          <Link href="/login" onClick={() => setMenuOpen(false)}><LogOut /><span>Logout</span></Link>
+          {onLogout ? (
+            <button type="button" onClick={() => { setMenuOpen(false); onLogout(); }}><LogOut /><span>Logout</span></button>
+          ) : (
+            <Link href="/login" onClick={() => setMenuOpen(false)}><LogOut /><span>Logout</span></Link>
+          )}
         </div>
       </aside>
     </>

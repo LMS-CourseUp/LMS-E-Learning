@@ -79,6 +79,7 @@ export default function LatihanPage() {
   const currentOptions = currentQuestion ? [currentQuestion.option_a ?? "", currentQuestion.option_b ?? "", currentQuestion.option_c ?? "", currentQuestion.option_d ?? ""] : [];
   const currentOptionOrder = currentQuestion ? optionOrders[String(currentQuestion.id)] ?? [0, 1, 2, 3] : [];
   const unansweredCount = questions.length - answeredCount - skippedIds.size;
+  const hasCountdown = countdownSeconds !== null;
 
   function prepareQuestions(items: Question[]) {
     const shuffledQuestions = shuffle(items);
@@ -297,16 +298,21 @@ export default function LatihanPage() {
     if (!categoryId || loading || quizStartStatus?.started) return;
     let active = true;
     let refreshing = false;
-    let polling = false;
+    let timeout = 0;
+    const scheduleNextPoll = (delay: number) => {
+      if (active && !refreshing) {
+        timeout = window.setTimeout(() => { void pollStartStatus(); }, delay);
+      }
+    };
     const pollStartStatus = async () => {
-      if (polling) return;
-      polling = true;
+      let nextDelay = 5000;
       try {
         const status = await apiRequest<QuizStartStatus>(`/api/v1/quizzes/start-status?category_id=${encodeURIComponent(categoryId)}`);
         if (!active) return;
         setError("");
         setQuizStartStatus(status);
         setCountdownSeconds(status.started ? null : status.starts_in_seconds);
+        if (status.starts_in_seconds !== null && status.starts_in_seconds <= 5) nextDelay = 1000;
         if (status.started && !refreshing) {
           refreshing = true;
           setLoadedRouteKey(null);
@@ -315,15 +321,23 @@ export default function LatihanPage() {
       } catch (requestError) {
         if (active) setError(requestError instanceof Error ? requestError.message : "Status mulai quiz gagal dimuat.");
       } finally {
-        polling = false;
+        scheduleNextPoll(nextDelay);
       }
     };
-    const interval = window.setInterval(() => { void pollStartStatus(); }, 1000);
+    timeout = window.setTimeout(() => { void pollStartStatus(); }, 5000);
     return () => {
       active = false;
-      window.clearInterval(interval);
+      window.clearTimeout(timeout);
     };
   }, [categoryId, loading, quizStartStatus?.started]);
+
+  useEffect(() => {
+    if (!hasCountdown || quizStartStatus?.started) return;
+    const interval = window.setInterval(() => {
+      setCountdownSeconds((seconds) => seconds === null ? null : Math.max(seconds - 1, 0));
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [hasCountdown, quizStartStatus?.started]);
 
   useEffect(() => {
     if (attemptId === null || result) return;

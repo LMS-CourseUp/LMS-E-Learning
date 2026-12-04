@@ -1,5 +1,6 @@
 import type { RowDataPacket } from "mysql2/promise";
 import { getRequestUser } from "@/lib/auth";
+import { isDeveloperAdmin } from "@/lib/admin-roles";
 import { queryRows } from "@/lib/db";
 import { json } from "@/lib/http";
 
@@ -20,7 +21,7 @@ export async function GET(request: Request) {
   try {
     const user = await getRequestUser(request);
     if (!user) return json({ error: "Silakan masuk terlebih dahulu." }, 401);
-    if (user.role !== "admin") return json({ error: "Akses tidak diizinkan." }, 403);
+    if (!isDeveloperAdmin(user.role)) return json({ error: "Akses tidak diizinkan." }, 403);
 
     let database: "online" | "offline" = "online";
     try {

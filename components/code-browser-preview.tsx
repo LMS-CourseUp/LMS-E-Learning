@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 type PreviewState = "loading" | "active" | "expired" | "error";
 
@@ -9,6 +9,35 @@ export default function CodeBrowserPreview({ previewId }: { previewId: string })
   const [state, setState] = useState<PreviewState>("loading");
   const [remainingSeconds, setRemainingSeconds] = useState(0);
   const [errorMessage, setErrorMessage] = useState("");
+  const [externalPreview, setExternalPreview] = useState<{ href: string; hostname: string } | null>(null);
+  const previewFrameRef = useRef<HTMLIFrameElement>(null);
+
+  const showExternalPreview = useCallback((href: string) => {
+    try {
+      const url = new URL(href);
+      if (url.protocol !== "http:" && url.protocol !== "https:") return;
+      setExternalPreview({ href: url.href, hostname: url.hostname });
+    } catch {
+      setErrorMessage("Tautan eksternal tidak valid.");
+    }
+  }, []);
+
+  useEffect(() => {
+    function receivePreviewMessage(event: MessageEvent) {
+      if (event.source !== previewFrameRef.current?.contentWindow || event.data?.type !== "code-preview-external-navigation") return;
+      if (typeof event.data.url !== "string") return;
+      try {
+        const url = new URL(event.data.url);
+        if (url.protocol !== "http:" && url.protocol !== "https:") return;
+        showExternalPreview(url.href);
+      } catch {
+        setErrorMessage("Tautan eksternal tidak valid.");
+      }
+    }
+
+    window.addEventListener("message", receivePreviewMessage);
+    return () => window.removeEventListener("message", receivePreviewMessage);
+  }, [showExternalPreview]);
 
   useEffect(() => {
     let active = true;
@@ -75,11 +104,22 @@ export default function CodeBrowserPreview({ previewId }: { previewId: string })
 
   return <main className="code-browser-preview" aria-label="Preview website">
     {state === "active" && document
-      ? <iframe title="Preview website" sandbox="allow-scripts allow-modals" referrerPolicy="no-referrer" srcDoc={document} />
+      ? <iframe ref={previewFrameRef} title="Preview website" sandbox="allow-scripts allow-modals" referrerPolicy="no-referrer" srcDoc={document} />
       : <section role={state === "error" ? "alert" : undefined}>
         <strong>{state === "loading" ? "Memuat preview..." : state === "expired" ? "Preview tidak tersedia" : "Preview gagal dimuat"}</strong>
         <span>{errorMessage || (state === "active" ? `Sesi aktif ${Math.floor(remainingSeconds / 60)} menit lagi.` : "Memeriksa status sesi preview.")}</span>
       </section>}
+    {externalPreview && <aside className="code-browser-preview-external" role="status" aria-live="polite">
+      <div>
+        <strong>Situs ini tidak bisa ditampilkan di preview</strong>
+        <span>Beberapa situs, termasuk Google, memblokir tampilan di dalam iframe.</span>
+        <code>{externalPreview.href}</code>
+        <div>
+          <a href={externalPreview.href} target="_blank" rel="noopener noreferrer">Buka {externalPreview.hostname} di tab baru</a>
+          <button type="button" onClick={() => setExternalPreview(null)}>Kembali ke preview</button>
+        </div>
+      </div>
+    </aside>}
     {state === "active" && <span className="code-browser-preview-timer" aria-live="polite">
       Preview aktif {Math.floor(remainingSeconds / 60)}:{String(remainingSeconds % 60).padStart(2, "0")}
     </span>}

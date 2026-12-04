@@ -2,7 +2,7 @@ import { jwtVerify } from "jose";
 import { NextResponse, type NextRequest } from "next/server";
 
 const SESSION_COOKIE = "courseup_session";
-const PUBLIC_PATHS = new Set(["/login", "/register", "/code/run/err"]);
+const PUBLIC_PATHS = new Set(["/login", "/register", "/forgot-password", "/complete-profile", "/code/run/err"]);
 const DEVELOPMENT_SESSION_SECRET = "courseup-local-development-session-secret";
 
 function redirectToLogin(request: NextRequest) {

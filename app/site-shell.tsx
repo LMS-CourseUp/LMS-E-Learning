@@ -2,36 +2,21 @@
 
 import { usePathname } from "next/navigation";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
-import { Suspense, useEffect, useState, type ReactNode } from "react";
+import { Suspense, useEffect, type ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { BookOpenText, FileText, House, LogOut, NotebookText, UserRound } from "lucide-react";
+import { LogOut } from "lucide-react";
 import SiteFooter from "@/components/layout/footer";
-import SiteHeader, { type SessionUser } from "@/components/layout/header";
 import MobileStudentNavigation from "@/components/layout/mobile-student-navigation";
+import StudentAreaShell from "@/components/layout/student-area-shell";
+import { isStudentNavigationItemActive, studentNavigationItems } from "@/components/layout/student-navigation";
 import { apiRequest } from "@/lib/browser-api";
-
-const studentNavigationItems = [
-  { label: "Beranda", href: "/", icon: House },
-  { label: "My Profile", href: "/profile", icon: UserRound },
-  { label: "Kursus Materi", href: "/kursus", icon: BookOpenText },
-  { label: "Latihan Soal", href: "/latihan", icon: NotebookText },
-  { label: "Code Editor", href: "/code", icon: FileText },
-];
 
 export default function SiteShell({ children }: { children: ReactNode }) {
   const pathname = usePathname() || "/";
-  const [user, setUser] = useState<SessionUser | null>(null);
-  const authPage = pathname === "/login" || pathname === "/register";
+  const authPage = pathname === "/login" || pathname === "/register" || pathname === "/forgot-password" || pathname === "/complete-profile";
+  const adminPage = ["/admin", "/developer-admin", "/teacher-admin"].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
   const practicePage = pathname === "/latihan" || pathname.startsWith("/latihan/");
-
-  useEffect(() => {
-    let active = true;
-    apiRequest<{ user: SessionUser }>("/api/v1/auth/me")
-      .then(({ user: currentUser }) => { if (active) setUser(currentUser); })
-      .catch(() => { if (active) setUser(null); });
-    return () => { active = false; };
-  }, [pathname]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = "light";
@@ -39,11 +24,10 @@ export default function SiteShell({ children }: { children: ReactNode }) {
 
   async function logout() {
     await apiRequest("/api/v1/auth/logout", { method: "POST" });
-    setUser(null);
     window.location.replace("/login");
   }
 
-  if (pathname === "/admin" || pathname.startsWith("/admin/")) return children;
+  if (adminPage) return children;
 
   if (authPage) return <MotionConfig reducedMotion="user"><motion.div key={pathname} className="auth-route" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}>{children}</motion.div></MotionConfig>;
 
@@ -60,12 +44,10 @@ export default function SiteShell({ children }: { children: ReactNode }) {
           <div className="profile-sidebar-navigation">
             <p>Menu Utama</p>
             <nav aria-label="Navigasi utama">
-              {studentNavigationItems.map(({ label, href, icon: Icon }) => (
-                <Link key={href} href={href} aria-current={href === "/latihan" ? "page" : undefined} className={`profile-nav-link${href === "/latihan" ? " is-active" : ""}`}>
-                  <Icon />
-                  <span>{label}</span>
-                </Link>
-              ))}
+              {studentNavigationItems.map(({ label, href, icon: Icon }) => {
+                const active = isStudentNavigationItemActive(pathname, href);
+                return <Link key={href} href={href} aria-current={active ? "page" : undefined} className={`profile-nav-link${active ? " is-active" : ""}`}><Icon /><span>{label}</span></Link>;
+              })}
             </nav>
           </div>
         </div>
@@ -74,7 +56,7 @@ export default function SiteShell({ children }: { children: ReactNode }) {
         </div>
       </aside>
       <div className="practice-route-main">
-        <MobileStudentNavigation activePage="practice" />
+        <MobileStudentNavigation activePage="practice" onLogout={() => void logout()} />
         <AnimatePresence mode="wait"><motion.main key={pathname} className="practice-route-content" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}><Suspense fallback={<div className="page-loading">Memuat halaman...</div>}>{children}</Suspense></motion.main></AnimatePresence>
         <div className="practice-route-footer">
           <footer className="site-footer">
@@ -92,9 +74,10 @@ export default function SiteShell({ children }: { children: ReactNode }) {
     return <MotionConfig reducedMotion="user"><div className="site-app"><AnimatePresence mode="wait"><motion.main key={pathname} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}><Suspense fallback={<div className="page-loading">Memuat halaman...</div>}>{children}</Suspense></motion.main></AnimatePresence></div></MotionConfig>;
   }
 
-  return <MotionConfig reducedMotion="user" transition={{ type: "spring", stiffness: 260, damping: 25 }}><div className="site-app">
-    <SiteHeader user={user} onLogout={() => void logout()} />
-    <AnimatePresence mode="wait"><motion.main key={pathname} className="page-wrap" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}><Suspense fallback={<div className="page-loading">Memuat halaman...</div>}>{children}</Suspense></motion.main></AnimatePresence>
-    <SiteFooter />
-  </div></MotionConfig>;
+  return <MotionConfig reducedMotion="user" transition={{ type: "spring", stiffness: 260, damping: 25 }}>
+    <StudentAreaShell onLogout={() => void logout()}>
+      <AnimatePresence mode="wait"><motion.main key={pathname} className="student-area-content" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}><Suspense fallback={<div className="page-loading">Memuat halaman...</div>}>{children}</Suspense></motion.main></AnimatePresence>
+      <SiteFooter />
+    </StudentAreaShell>
+  </MotionConfig>;
 }

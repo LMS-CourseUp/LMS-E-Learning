@@ -23,7 +23,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
 
     const threads = await queryRows<any[]>("SELECT user_id FROM forum_threads WHERE id = ? LIMIT 1", [threadId]);
     if (!threads[0]) return json({ error: "Thread tidak ditemukan." }, 404);
-    if (guard.user.role !== "admin" && Number(threads[0].user_id) !== guard.user.id) return json({ error: "Akses tidak diizinkan." }, 403);
+    if (guard.user.role !== "developer_admin" && Number(threads[0].user_id) !== guard.user.id) return json({ error: "Akses tidak diizinkan." }, 403);
 
     await execute("DELETE FROM forum_threads WHERE id = ?", [threadId]);
     return json({ success: true });

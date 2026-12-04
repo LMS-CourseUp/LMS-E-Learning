@@ -9,7 +9,7 @@ import { MotionButton, MotionLink } from "@/components/ui/motion";
 export type SessionUser = {
   id: number;
   username: string;
-  role: "admin" | "student";
+  role: "developer_admin" | "teacher_admin" | "student";
 };
 
 type SiteHeaderProps = {
@@ -68,14 +68,14 @@ export default function SiteHeader({ user, onLogout }: SiteHeaderProps) {
       </div>
       {user ? <>
         <div className="account-actions desktop-only">
-          <MotionLink className="account-action account-profile-action" href={user.role === "admin" ? "/admin" : "/dashboard"} aria-label={user.role === "admin" ? "Panel Admin" : "Dashboard"}>
+          <MotionLink className="account-action account-profile-action" href={user.role === "developer_admin" ? "/developer-admin/dashboard" : user.role === "teacher_admin" ? "/teacher-admin/dashboard" : "/dashboard"} aria-label={user.role === "student" ? "Dashboard" : user.role === "teacher_admin" ? "Panel Teacher Admin" : "Panel Developer Admin"}>
             <UserRound size={17} aria-hidden="true" />
           </MotionLink>
           <MotionButton type="button" className="account-action account-logout-action" aria-label="Keluar" title="Keluar" onClick={onLogout}>
             <LogOut size={17} aria-hidden="true" />
           </MotionButton>
         </div>
-        <MotionLink className="mobile-profile-action" href={user.role === "admin" ? "/admin" : "/dashboard"} aria-label={user.role === "admin" ? "Panel Admin" : "Dashboard"} title={user.role === "admin" ? "Panel Admin" : "Dashboard"}>
+        <MotionLink className="mobile-profile-action" href={user.role === "developer_admin" ? "/developer-admin/dashboard" : user.role === "teacher_admin" ? "/teacher-admin/dashboard" : "/dashboard"} aria-label={user.role === "student" ? "Dashboard" : user.role === "teacher_admin" ? "Panel Teacher Admin" : "Panel Developer Admin"} title={user.role === "student" ? "Dashboard" : user.role === "teacher_admin" ? "Panel Teacher Admin" : "Panel Developer Admin"}>
           <UserRound size={19} aria-hidden="true" />
         </MotionLink>
       </> : <div className="nav-actions"><MotionLink className="button button-secondary button-small" href="/login">Masuk</MotionLink><MotionLink className="button button-primary button-small" href="/register">Daftar</MotionLink></div>}
@@ -96,7 +96,7 @@ export default function SiteHeader({ user, onLogout }: SiteHeaderProps) {
         inert={!menuOpen}
       >
         {navLinks.map(([label, href]) => <MotionLink key={href} href={href} onClick={() => setMenuOpen(false)}>{label}</MotionLink>)}
-        {user ? <><MotionLink href={user.role === "admin" ? "/admin" : "/dashboard"} onClick={() => setMenuOpen(false)}>{user.role === "admin" ? "Panel Admin" : "Dashboard"}</MotionLink><MotionButton onClick={() => { setMenuOpen(false); onLogout(); }}>Keluar</MotionButton></> : <><MotionLink href="/login" onClick={() => setMenuOpen(false)}>Masuk</MotionLink><MotionLink href="/register" onClick={() => setMenuOpen(false)}>Daftar</MotionLink></>}
+        {user ? <><MotionLink href={user.role === "developer_admin" ? "/developer-admin/dashboard" : user.role === "teacher_admin" ? "/teacher-admin/dashboard" : "/dashboard"} onClick={() => setMenuOpen(false)}>{user.role === "student" ? "Dashboard" : user.role === "teacher_admin" ? "Panel Teacher Admin" : "Panel Developer Admin"}</MotionLink><MotionButton onClick={() => { setMenuOpen(false); onLogout(); }}>Keluar</MotionButton></> : <><MotionLink href="/login" onClick={() => setMenuOpen(false)}>Masuk</MotionLink><MotionLink href="/register" onClick={() => setMenuOpen(false)}>Daftar</MotionLink></>}
       </div>
     </nav>
   </header>;

@@ -6,6 +6,7 @@ import { ArrowLeft, Eye, EyeOff, UserPlus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { MotionButton, MotionLink } from "@/components/ui/motion";
+import GoogleSignInButton from "@/components/auth/google-sign-in-button";
 import { apiRequest } from "@/lib/browser-api";
 
 export default function RegisterPage() {
@@ -97,6 +98,8 @@ export default function RegisterPage() {
               {busy ? "Membuat akun..." : <><UserPlus size={16} />Buat akun CourseUp</>}
             </MotionButton>
           </form>
+          <div className="auth-social-divider"><span>atau</span></div>
+          <GoogleSignInButton label="Daftar dengan Google" />
           <footer className="register-footer">
             <p>Sudah punya akun? <MotionLink href="/login">Masuk sekarang</MotionLink></p>
             <MotionLink className="register-home-link" href="/"><ArrowLeft size={14} />Kembali ke beranda</MotionLink>

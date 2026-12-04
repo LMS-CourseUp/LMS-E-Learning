@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { getRequestUser } from "@/lib/auth";
+import { hasTeachingAdminAccess } from "@/lib/admin-roles";
 import { json } from "@/lib/http";
 
 export const runtime = "nodejs";
@@ -11,7 +12,7 @@ type StudentRecord = { no_absen: number; nama: string; jenis_kelamin: "L" | "P";
 export async function GET(request: Request) {
   const user = await getRequestUser(request);
   if (!user) return json({ error: "Silakan masuk terlebih dahulu." }, 401);
-  if (user.role !== "admin") return json({ error: "Akses tidak diizinkan." }, 403);
+  if (!hasTeachingAdminAccess(user.role)) return json({ error: "Akses tidak diizinkan." }, 403);
 
   try {
     const source = await readFile(join(process.cwd(), "data", "siswa.json"), "utf8");

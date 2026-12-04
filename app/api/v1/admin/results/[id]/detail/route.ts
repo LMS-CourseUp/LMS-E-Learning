@@ -1,4 +1,5 @@
 import { getRequestUser } from "@/lib/auth";
+import { hasTeachingAdminAccess } from "@/lib/admin-roles";
 import { queryRows, transaction } from "@/lib/db";
 import { json, parseId, readJson } from "@/lib/http";
 import type { RowDataPacket } from "mysql2/promise";
@@ -30,7 +31,7 @@ function parseJson<T>(value: unknown, fallback: T): T {
 async function roleGuard(request: Request) {
   const user = await getRequestUser(request);
   if (!user) return { response: json({ error: "Silakan masuk terlebih dahulu." }, 401) };
-  if (user.role !== "admin") return { response: json({ error: "Akses tidak diizinkan." }, 403) };
+  if (!hasTeachingAdminAccess(user.role)) return { response: json({ error: "Akses tidak diizinkan." }, 403) };
   return { user };
 }
 

@@ -2,6 +2,7 @@ import "server-only";
 
 import { handleUpload, type HandleUploadBody } from "@vercel/blob/client";
 import { getRequestUser } from "@/lib/auth";
+import { hasTeachingAdminAccess, isDeveloperAdmin } from "@/lib/admin-roles";
 import { queryRows } from "@/lib/db";
 import { json } from "@/lib/http";
 
@@ -34,11 +35,11 @@ export async function POST(request: Request) {
         }
 
         const purpose = payload.purpose;
-        const isMaterial = purpose === "material" && user.role === "admin";
+        const isMaterial = purpose === "material" && hasTeachingAdminAccess(user.role);
         const isProfile = purpose === "profile" && user.role === "student";
-        const isNotificationImage = purpose === "admin-notification" && user.role === "admin";
+        const isNotificationImage = purpose === "admin-notification" && isDeveloperAdmin(user.role);
         const targetUserId = Number(payload.targetUserId);
-        const isAdminProfile = purpose === "admin-profile" && user.role === "admin" && Number.isSafeInteger(targetUserId) && targetUserId > 0;
+        const isAdminProfile = purpose === "admin-profile" && isDeveloperAdmin(user.role) && Number.isSafeInteger(targetUserId) && targetUserId > 0;
         if (!isMaterial && !isProfile && !isAdminProfile && !isNotificationImage) throw new Error("Akses upload tidak diizinkan.");
         if (isAdminProfile) {
           const target = await queryRows<(import("mysql2").RowDataPacket & { id: number })[]>(

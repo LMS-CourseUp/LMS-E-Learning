@@ -23,7 +23,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
 
     const comments = await queryRows<any[]>("SELECT user_id FROM forum_comments WHERE id = ? LIMIT 1", [commentId]);
     if (!comments[0]) return json({ error: "Komentar tidak ditemukan." }, 404);
-    if (guard.user.role !== "admin" && Number(comments[0].user_id) !== guard.user.id) return json({ error: "Akses tidak diizinkan." }, 403);
+    if (guard.user.role !== "developer_admin" && Number(comments[0].user_id) !== guard.user.id) return json({ error: "Akses tidak diizinkan." }, 403);
 
     await execute("DELETE FROM forum_comments WHERE id = ?", [commentId]);
     return json({ success: true });

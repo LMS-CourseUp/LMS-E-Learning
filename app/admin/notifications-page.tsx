@@ -12,9 +12,15 @@ type Account = {
   username: string;
   email: string;
   full_name: string;
-  role: "admin" | "student";
+  role: "developer_admin" | "teacher_admin" | "student";
   account_status: "active" | "suspended";
 };
+
+function roleLabel(role: Account["role"]) {
+  if (role === "developer_admin") return "Developer Admin";
+  if (role === "teacher_admin") return "Teacher Admin";
+  return "Student";
+}
 
 type DeliveryResult = {
   sent: number;
@@ -282,7 +288,7 @@ export default function NotificationsPage() {
             {accountsLoading ? <p className="empty-state">Memuat daftar akun...</p> : filteredAccounts.length ? filteredAccounts.map((account) => <label className="notification-recipient-row" key={account.uuid}>
               <input type="checkbox" checked={sendToAll || selectedUuids.has(account.uuid)} disabled={sendToAll || sending} onChange={(event) => toggleRecipient(account.uuid, event.target.checked)} aria-label={`Pilih ${account.username}`} />
               <span className="notification-recipient-copy"><strong>{account.full_name || account.username}</strong><small>{account.email || "Email belum diisi"} · @{account.username}</small></span>
-              <span className={`account-role account-role-${account.role}`}>{account.role === "admin" ? "Admin" : "Student"}</span>
+              <span className={`account-role account-role-${account.role}`}>{roleLabel(account.role)}</span>
               {account.account_status === "suspended" && <span className="account-state account-state-suspended">Nonaktif</span>}
             </label>) : <p className="empty-state">Tidak ada akun yang cocok.</p>}
           </div>

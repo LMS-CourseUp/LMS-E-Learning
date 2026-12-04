@@ -1,4 +1,5 @@
 import { getRequestUser } from "@/lib/auth";
+import { hasTeachingAdminAccess } from "@/lib/admin-roles";
 import { queryRows } from "@/lib/db";
 import { json } from "@/lib/http";
 import { findQuizImportCategory, parseQuizImport, type QuizImportError } from "@/lib/quiz-import";
@@ -12,7 +13,7 @@ type CategoryRow = RowDataPacket & { id: number; name: string; material_category
 export async function POST(request: Request) {
   const user = await getRequestUser(request);
   if (!user) return json({ error: "Silakan masuk terlebih dahulu." }, 401);
-  if (user.role !== "admin") return json({ error: "Akses tidak diizinkan." }, 403);
+  if (!hasTeachingAdminAccess(user.role)) return json({ error: "Akses tidak diizinkan." }, 403);
 
   const form = await request.formData();
   const file = form.get("file");

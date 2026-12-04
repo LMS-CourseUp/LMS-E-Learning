@@ -1,4 +1,5 @@
-import { getRequestUser, type User } from "@/lib/auth";
+import { getRequestUser } from "@/lib/auth";
+import { hasTeachingAdminAccess } from "@/lib/admin-roles";
 import type { RowDataPacket } from "mysql2/promise";
 import { queryRows } from "@/lib/db";
 import { json } from "@/lib/http";
@@ -6,16 +7,16 @@ import { json } from "@/lib/http";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-async function roleGuard(request: Request, role?: User["role"]) {
+async function roleGuard(request: Request) {
   const user = await getRequestUser(request);
   if (!user) return { response: json({ error: "Silakan masuk terlebih dahulu." }, 401) };
-  if (role && user.role !== role) return { response: json({ error: "Akses tidak diizinkan." }, 403) };
-  return { user }; 
+  if (!hasTeachingAdminAccess(user.role)) return { response: json({ error: "Akses tidak diizinkan." }, 403) };
+  return { user };
 }
 
 export async function GET(request: Request) {
   try {
-    const guard = await roleGuard(request, "admin");
+    const guard = await roleGuard(request);
     if (guard.response) return guard.response;
 
     const resultsDate = new URL(request.url).searchParams.get("results_date");
@@ -33,7 +34,9 @@ export async function GET(request: Request) {
 
     const [materials, contacts, categories, questions, results, studentCounts, registrations, activeToday, activeStudents, quizSummary] = await Promise.all([
       queryRows<RowDataPacket[]>("SELECT id, title, description, category, file_path, file_size, file_type, content IS NOT NULL AS is_editor_content, youtube_embed_url, created_at FROM materials ORDER BY created_at DESC"),
-      queryRows<RowDataPacket[]>("SELECT id, name, email, phone, subject, message, status, created_at FROM contacts ORDER BY created_at DESC"),
+      guard.user.role === "developer_admin"
+        ? queryRows<RowDataPacket[]>("SELECT id, name, email, phone, subject, message, status, created_at FROM contacts ORDER BY created_at DESC")
+        : Promise.resolve([]),
       queryRows<RowDataPacket[]>("SELECT c.id, c.name, c.material_category, c.description, c.time_limit_minutes, c.question_type, c.countdown_enabled, c.countdown_seconds, c.quiz_starts_at, COUNT(q.id) AS questions_count FROM quiz_categories c LEFT JOIN quiz_questions q ON q.category_id = c.id GROUP BY c.id, c.name, c.material_category, c.description, c.time_limit_minutes, c.question_type, c.countdown_enabled, c.countdown_seconds, c.quiz_starts_at ORDER BY c.material_category, c.name"),
       queryRows<RowDataPacket[]>("SELECT q.id, q.question, q.answer_index, q.explanation, q.question_type, q.category_id, c.name AS quiz_title, c.material_category FROM quiz_questions q INNER JOIN quiz_categories c ON c.id = q.category_id ORDER BY c.material_category, c.name, q.created_at DESC"),
       resultsQuery,

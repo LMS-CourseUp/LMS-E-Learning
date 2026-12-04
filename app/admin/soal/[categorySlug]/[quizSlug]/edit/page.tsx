@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { ArrowLeft, Download, Play, Save } from "lucide-react";
 import { MotionButton } from "@/components/ui/motion";
 import { apiRequest } from "@/lib/browser-api";
@@ -15,7 +15,13 @@ function slug(value: string) {
 }
 
 export default function EditQuizPage() {
-  const params = useParams<{ categorySlug: string; quizSlug: string }>();
+  const pathname = usePathname();
+  const routeSegments = pathname.split("/").filter(Boolean);
+  const categorySlug = routeSegments.at(-3) ?? "";
+  const quizSlug = routeSegments.at(-2) ?? "";
+  const adminBasePath = pathname.startsWith("/teacher-admin")
+    ? "/teacher-admin"
+    : pathname.startsWith("/developer-admin") ? "/developer-admin" : "/admin";
   const router = useRouter();
   const [quiz, setQuiz] = useState<Quiz | null>(null);
   const [busy, setBusy] = useState(false);
@@ -32,7 +38,7 @@ export default function EditQuizPage() {
   useEffect(() => {
     let active = true;
     apiRequest<AdminData>("/api/v1/admin").then(async ({ categories }) => {
-      const match = categories.find((item) => slug(item.material_category || item.name) === params.categorySlug && slug(item.name) === params.quizSlug);
+      const match = categories.find((item) => slug(item.material_category || item.name) === categorySlug && slug(item.name) === quizSlug);
       if (!match) throw new Error("Quiz tidak ditemukan.");
       const { questions: quizQuestions } = await apiRequest<{ questions: Question[] }>(`/api/v1/admin/questions?category_id=${match.id}`);
       if (!active) return;
@@ -41,7 +47,7 @@ export default function EditQuizPage() {
       setQuestions(quizQuestions);
     }).catch((loadError: unknown) => { if (active) setError(loadError instanceof Error ? loadError.message : "Quiz gagal dimuat."); });
     return () => { active = false; };
-  }, [params.categorySlug, params.quizSlug]);
+  }, [categorySlug, quizSlug]);
 
   async function saveQuestion(event: FormEvent<HTMLFormElement>, questionId: number) {
     event.preventDefault();
@@ -137,7 +143,7 @@ export default function EditQuizPage() {
   if (!quiz) return <main className="page-shell"><div className="surface surface-pad">{error || "Memuat konfigurasi quiz..."}</div></main>;
   return <main className="page-shell">
     <section className="surface surface-pad admin-section">
-      <button className="admin-quiz-back" type="button" onClick={() => router.push("/admin/soal") }><ArrowLeft size={15} /> Semua kategori quiz</button>
+      <button className="admin-quiz-back" type="button" onClick={() => router.push(`${adminBasePath}/soal`) }><ArrowLeft size={15} /> Semua kategori quiz</button>
       <div className="admin-section-heading"><div><span className="list-meta">{quiz.material_category || quiz.name}</span><h1 className="surface-title">Edit quiz · {quiz.name}</h1></div></div>
       {error && <p className="status status-error" role="alert">{error}</p>}
       {notice && <p className="status status-success" role="status">{notice}</p>}

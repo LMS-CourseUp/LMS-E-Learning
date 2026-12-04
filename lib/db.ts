@@ -7,6 +7,8 @@ import mysql, {
 
 type SqlValue = string | number | boolean | Date | Buffer | null;
 
+export const DB_POOL_CONNECTION_LIMIT = 5;
+
 declare global {
   var courseUpPool: mysql.Pool | undefined;
 }
@@ -31,7 +33,7 @@ function getPool() {
       charset: "utf8mb4",
       ssl: sslConfig,
       waitForConnections: true,
-      connectionLimit: 5,
+      connectionLimit: DB_POOL_CONNECTION_LIMIT,
       maxIdle: 2,
       idleTimeout: 30_000,
       queueLimit: 0,
@@ -54,6 +56,27 @@ export async function queryRows<T extends RowDataPacket[]>(
 export async function execute(sql: string, values: SqlValue[] = []) {
   const [result] = await getPool().execute<ResultSetHeader>(sql, values);
   return result;
+}
+
+export async function runAdminSql(sql: string, timeoutMs = 5_000) {
+  const [result, fields] = await getPool().query({ sql, timeout: timeoutMs });
+
+  if (Array.isArray(result)) {
+    return {
+      columns: fields.map((field) => field.name),
+      rows: result as RowDataPacket[],
+      affectedRows: result.length,
+      insertId: 0,
+    };
+  }
+
+  const header = result as ResultSetHeader;
+  return {
+    columns: [],
+    rows: [],
+    affectedRows: Number(header.affectedRows),
+    insertId: Number(header.insertId),
+  };
 }
 
 export async function transaction<T>(callback: (connection: mysql.PoolConnection) => Promise<T>) {

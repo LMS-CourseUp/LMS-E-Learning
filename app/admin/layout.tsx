@@ -10,9 +10,13 @@ export default async function AdminLayout({ children }: { children: ReactNode })
     redirect("/login?next=%2Fadmin%2Fdashboard");
   }
 
-  if (user.role !== "admin") {
+  if (user.role === "teacher_admin") {
+    redirect("/teacher-admin/dashboard");
+  }
+
+  if (user.role !== "developer_admin") {
     redirect("/dashboard");
   }
 
-  return <AdminLayoutClient>{children}</AdminLayoutClient>;
+  return <AdminLayoutClient role="developer_admin">{children}</AdminLayoutClient>;
 }

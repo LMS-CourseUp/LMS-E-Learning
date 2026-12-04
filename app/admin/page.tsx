@@ -106,10 +106,14 @@ export default function AdminPage() {
   const pathname = usePathname() || "/admin/dashboard";
   const router = useRouter();
   const searchParams = useSearchParams();
-  const isResultsSection = pathname === "/admin/hasilbelajar" || pathname.startsWith("/admin/hasilbelajar/");
-  const resultDateSegment = isResultsSection ? pathname.slice("/admin/hasilbelajar".length).split("/").filter(Boolean)[0] ?? null : null;
+  const adminBasePath = pathname.startsWith("/teacher-admin")
+    ? "/teacher-admin"
+    : pathname.startsWith("/developer-admin") ? "/developer-admin" : "/admin";
+  const sectionPath = pathname.slice(adminBasePath.length) || "/dashboard";
+  const isResultsSection = sectionPath === "/hasilbelajar" || sectionPath.startsWith("/hasilbelajar/");
+  const resultDateSegment = isResultsSection ? sectionPath.slice("/hasilbelajar".length).split("/").filter(Boolean)[0] ?? null : null;
   const selectedResultDate = parseRouteDate(resultDateSegment);
-  const section = pathname === "/admin/materi" ? "materi" : pathname === "/admin/quiz" ? "quiz" : pathname === "/admin/soal" ? "soal" : isResultsSection ? "hasilbelajar" : pathname === "/admin/kontak" ? "kontak" : "dashboard";
+  const section = sectionPath === "/materi" ? "materi" : sectionPath === "/quiz" ? "quiz" : sectionPath === "/soal" ? "soal" : isResultsSection ? "hasilbelajar" : sectionPath === "/kontak" ? "kontak" : "dashboard";
   const adminDataEndpoint = section === "hasilbelajar" && selectedResultDate
     ? `/api/v1/admin?results_date=${selectedResultDate}`
     : "/api/v1/admin";
@@ -277,21 +281,21 @@ export default function AdminPage() {
     if (!isResultsSection) return;
     const todaySegment = formatRouteDate(new Date());
     if (!resultDateSegment) {
-      router.replace(`/admin/hasilbelajar/${todaySegment}`);
+      router.replace(`${adminBasePath}/hasilbelajar/${todaySegment}`);
       return;
     }
     if (!selectedResultDate) {
-      router.replace(`/admin/hasilbelajar/${todaySegment}`);
+      router.replace(`${adminBasePath}/hasilbelajar/${todaySegment}`);
       return;
     }
     const redirectDate = searchParams.get("redirect");
     if (redirectDate !== null) {
-      if (parseRouteDate(redirectDate)) router.replace(`/admin/hasilbelajar/${redirectDate}`);
+      if (parseRouteDate(redirectDate)) router.replace(`${adminBasePath}/hasilbelajar/${redirectDate}`);
       else {
-        router.replace(`/admin/hasilbelajar/${resultDateSegment}`);
+        router.replace(`${adminBasePath}/hasilbelajar/${resultDateSegment}`);
       }
     }
-  }, [isResultsSection, pathname, resultDateSegment, router, searchParams, selectedResultDate]);
+  }, [adminBasePath, isResultsSection, pathname, resultDateSegment, router, searchParams, selectedResultDate]);
 
   useEffect(() => {
     if (isResultsSection && !selectedResultDate) return;
@@ -628,7 +632,7 @@ export default function AdminPage() {
           })}</div> : (() => {
             const groupQuizzes = data.categories.filter((category) => (category.material_category || category.name) === selectedQuestionCategory);
             return <div className="admin-quiz-question-panel"><div className="admin-quiz-question-toolbar"><div><button className="admin-quiz-back" type="button" onClick={() => { setSelectedQuestionCategory(null); setSelectedQuestionQuiz(null); }}>← Semua kategori</button><div className="list-meta">KATEGORI · {selectedQuestionCategory}</div></div>{selectedQuestionQuiz !== null && <label className="field"><span>Quiz</span><select className="select" value={selectedQuestionQuiz} onChange={(event) => setSelectedQuestionQuiz(event.target.value || null)}><option value="">Semua quiz kategori ini</option>{groupQuizzes.map((category) => <option key={category.id} value={quizSlug(category)}>{quizSlug(category)} · {category.name}</option>)}</select></label>}</div>
-            {selectedQuestionQuiz === null ? <div className="admin-quiz-card-grid">{groupQuizzes.map((category) => <button className="admin-quiz-card" type="button" key={category.id} onClick={() => router.push(`/admin/soal/${quizSlug(category)}/edit`)}><span><strong>{category.name}</strong><small>{category.description || "Atur konfigurasi dan soal quiz"}</small></span><span className="admin-quiz-card-count">{data.questions.filter((question) => question.category_id === category.id).length} soal · Edit →</span></button>)}</div> : <><div className="list-meta admin-selected-quiz-title">{selectedQuiz?.material_category || selectedQuestionCategory} · {selectedQuiz?.name}</div>
+            {selectedQuestionQuiz === null ? <div className="admin-quiz-card-grid">{groupQuizzes.map((category) => <button className="admin-quiz-card" type="button" key={category.id} onClick={() => router.push(`${adminBasePath}/soal/${quizSlug(category)}/edit`)}><span><strong>{category.name}</strong><small>{category.description || "Atur konfigurasi dan soal quiz"}</small></span><span className="admin-quiz-card-count">{data.questions.filter((question) => question.category_id === category.id).length} soal · Edit →</span></button>)}</div> : <><div className="list-meta admin-selected-quiz-title">{selectedQuiz?.material_category || selectedQuestionCategory} · {selectedQuiz?.name}</div>
           {filteredQuestions.filter((question) => question.category_id === selectedQuiz?.id).map((question) => <article className="admin-question-item" key={question.id}>
             <div className="list-row"><div className="admin-question-copy"><div className="list-meta">{question.material_category || "Quiz lama"} · {question.quiz_title}</div><span className="list-title">{question.question}</span></div><div className="admin-row-actions">
               <MotionButton type="button" className="button button-secondary button-small" aria-expanded={editingExplanationId === question.id} onClick={() => setEditingExplanationId(editingExplanationId === question.id ? null : question.id)}><Pencil size={14} />{question.explanation ? "Edit alasan" : "Tambah alasan"}</MotionButton>
@@ -650,7 +654,7 @@ export default function AdminPage() {
               if (!nextDate) return;
               const currentSegment = resultDateSegment ?? formatRouteDate(new Date());
               setSelectedResultIds(new Set());
-              router.push(`/admin/hasilbelajar/${currentSegment}?redirect=${formatDateSegment(nextDate)}`);
+              router.push(`${adminBasePath}/hasilbelajar/${currentSegment}?redirect=${formatDateSegment(nextDate)}`);
             }} /></label>
             <p className="result-date-help">Pilih satu tanggal untuk melihat hasil belajar pada hari tersebut.</p>
           </div>

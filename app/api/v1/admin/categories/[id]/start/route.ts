@@ -1,5 +1,6 @@
   import type { RowDataPacket } from "mysql2/promise";
 import { getRequestUser } from "@/lib/auth";
+  import { hasTeachingAdminAccess } from "@/lib/admin-roles";
 import { transaction } from "@/lib/db";
 import { json, parseId } from "@/lib/http";
 
@@ -10,7 +11,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   try {
     const user = await getRequestUser(request);
     if (!user) return json({ error: "Silakan masuk terlebih dahulu." }, 401);
-    if (user.role !== "admin") return json({ error: "Akses tidak diizinkan." }, 403);
+    if (!hasTeachingAdminAccess(user.role)) return json({ error: "Akses tidak diizinkan." }, 403);
 
     const { id } = await params;
     const categoryId = parseId(id);

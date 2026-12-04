@@ -74,7 +74,8 @@ export async function GET(request: Request) {
     const folders = validateFolders(saved.folders ?? []);
     if (!workspace || !folders) return json({ error: "Data workspace tersimpan tidak valid." }, 500);
     return json({ ...workspace, folders });
-  } catch {
+  } catch (error) {
+    console.error("Workspace cloud load failed:", error);
     return json({ error: "Workspace cloud tidak dapat dimuat." }, 503);
   }
 }

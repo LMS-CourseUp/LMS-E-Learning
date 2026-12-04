@@ -1,4 +1,5 @@
 import { getRequestUser } from "@/lib/auth";
+import { hasTeachingAdminAccess } from "@/lib/admin-roles";
 import { execute } from "@/lib/db";
 import { json, readJson, safeString } from "@/lib/http";
 import { storeMaterialRichHtml } from "@/lib/material-rich-content";
@@ -10,7 +11,7 @@ export const dynamic = "force-dynamic";
 async function roleGuard(request: Request) {
   const user = await getRequestUser(request);
   if (!user) return { response: json({ error: "Silakan masuk terlebih dahulu." }, 401) };
-  if (user.role !== "admin") return { response: json({ error: "Akses tidak diizinkan." }, 403) };
+  if (!hasTeachingAdminAccess(user.role)) return { response: json({ error: "Akses tidak diizinkan." }, 403) };
   return { user };
 }
 

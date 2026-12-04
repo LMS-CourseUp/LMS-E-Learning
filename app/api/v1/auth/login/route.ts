@@ -1,19 +1,12 @@
 import type { RowDataPacket } from "mysql2";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
-import { createSession, type User } from "@/lib/auth";
+import { createSession, sessionCookieHeader, type User } from "@/lib/auth";
 import { execute, queryRows } from "@/lib/db";
 import { json, readJsonLimited } from "@/lib/http";
-import { enforceAuthRateLimit } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-function cookieHeader(token: string, persistent: boolean) {
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  const maxAge = persistent ? "; Max-Age=2592000" : "";
-  return `courseup_session=${token}; Path=/; HttpOnly; SameSite=Lax${secure}${maxAge}`;
-}
 
 const loginSchema = z.object({
   identity: z.string().trim().min(1).max(150).transform((value) => value.toLowerCase()),
@@ -22,14 +15,6 @@ const loginSchema = z.object({
 }).strict();
 
 async function loginUser(request: Request) {
-  // Safe-guard rate limit IP
-  try {
-    const ipLimit = await enforceAuthRateLimit(request, "login");
-    if (ipLimit) return ipLimit;
-  } catch (err) {
-    console.warn("Rate limit IP check skipped/failed:", err);
-  }
-
   let body: Record<string, unknown> | null;
   try {
     body = await readJsonLimited(request, 8192);
@@ -41,16 +26,8 @@ async function loginUser(request: Request) {
 
   const { identity, password } = parsed.data;
 
-  // Safe-guard rate limit identity
-  try {
-    const identityLimit = await enforceAuthRateLimit(request, "login", identity);
-    if (identityLimit) return identityLimit;
-  } catch (err) {
-    console.warn("Rate limit identity check skipped/failed:", err);
-  }
-
-  const users = await queryRows<(User & { password: string; account_status: string } & RowDataPacket)[]>(
-    "SELECT id, username, email, password, full_name, profile_photo, role, account_status FROM users WHERE username = ? OR email = ? LIMIT 1",
+  const users = await queryRows<(User & { password: string; account_status: string; session_version: number } & RowDataPacket)[]>(
+    "SELECT id, username, email, password, full_name, profile_photo, role, account_status, session_version FROM users WHERE username = ? OR email = ? LIMIT 1",
     [identity, identity],
   );
 
@@ -73,9 +50,9 @@ async function loginUser(request: Request) {
   };
 
   const persistent = parsed.data.remember === true;
-  const token = await createSession(user.id, persistent);
+  const token = await createSession(user.id, persistent, Number(account.session_version));
   const response = json({ success: true, user });
-  response.headers.append("Set-Cookie", cookieHeader(token, persistent));
+  response.headers.append("Set-Cookie", sessionCookieHeader(token, persistent));
   return response;
 }
 

@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs";
 import { randomUUID } from "node:crypto";
 import type { RowDataPacket } from "mysql2/promise";
 import { getRequestUser } from "@/lib/auth";
+import { isDeveloperAdmin } from "@/lib/admin-roles";
 import { json, readJsonLimited } from "@/lib/http";
 import { transaction } from "@/lib/db";
 
@@ -13,7 +14,7 @@ type ImportRecord = {
   email: string;
   fullName: string;
   password: string;
-  role: "admin" | "student";
+  role: "developer_admin" | "teacher_admin" | "student";
 };
 
 function generatedUsername(email: string) {
@@ -25,7 +26,7 @@ export async function POST(request: Request) {
   try {
     const user = await getRequestUser(request);
     if (!user) return json({ error: "Silakan masuk terlebih dahulu." }, 401);
-    if (user.role !== "admin") return json({ error: "Akses tidak diizinkan." }, 403);
+    if (!isDeveloperAdmin(user.role)) return json({ error: "Akses tidak diizinkan." }, 403);
 
     let body: Record<string, unknown> | null;
     try {
@@ -61,7 +62,7 @@ export async function POST(request: Request) {
       if (!fullName || fullName.length > 150) rowErrors.push("nama-lengkap wajib diisi (maksimal 150 karakter)");
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 150) rowErrors.push("email tidak valid");
       if (password.length < 8 || password.length > 256) rowErrors.push("password harus berisi 8 sampai 256 karakter");
-      if (roleValue !== "admin" && roleValue !== "student") rowErrors.push("role harus student atau admin");
+      if (!["student", "teacher_admin", "developer_admin"].includes(roleValue)) rowErrors.push("role harus student, teacher_admin, atau developer_admin");
       if (!username) rowErrors.push("username tidak dapat dibuat dari bagian email sebelum @");
       if (email && seenEmails.has(email)) rowErrors.push("email duplikat di dalam file");
       if (username && seenUsernames.has(username)) rowErrors.push("username otomatis duplikat di dalam file");

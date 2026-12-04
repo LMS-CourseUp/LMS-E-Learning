@@ -18,8 +18,8 @@ import "codemirror/mode/markdown/markdown";
 import "codemirror/mode/python/python";
 import "codemirror/mode/clike/clike";
 import "codemirror/mode/sql/sql";
-import { ArrowLeft, Bot, Braces, Check, ChevronDown, ChevronRight, CircleAlert, Code2, Copy, FileCode2, FileJson2, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, FolderUp, GripVertical, Monitor, PanelRight, Pencil, Play, Save, Search, Send, Settings2, ShieldCheck, Smartphone, Sparkles, Square, Trash2, Upload, UserRound, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent as ReactDragEvent, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { ArrowLeft, Bot, Braces, Check, ChevronDown, ChevronRight, CircleAlert, Code2, Copy, ExternalLink, FileCode2, FileJson2, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, FolderUp, GripVertical, Monitor, PanelRight, Pencil, Play, Save, Search, Send, Settings2, ShieldCheck, Smartphone, Sparkles, Square, Trash2, Upload, UserRound, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent as ReactDragEvent, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { apiRequest } from "@/lib/browser-api";
 import type { PHPWasmWorkerMessage } from "./php-wasm-runner.worker";
 
@@ -29,6 +29,9 @@ type OutputLine = { id: number; level: "info" | "error" | "log"; text: string };
 type SyncState = "loading" | "saving" | "saved" | "local" | "error";
 type PreviewSize = "desktop" | "mobile" | "iphone" | "samsung";
 type PreviewKind = "web" | "php" | "native" | "node" | "python";
+type PreviewPage = { path: string; title: string; document: string; kind: PreviewKind };
+type PreviewNavigation = { pages: PreviewPage[]; index: number };
+type ExternalPreview = { href: string; hostname: string };
 type ExplorerItem = { kind: "file" | "folder"; path: string };
 type ExplorerNode = { kind: "folder"; name: string; path: string; children: ExplorerNode[] } | { kind: "file"; name: string; path: string; file: WorkspaceFile };
 type AiModelOption = { id: string; label: string; provider: "groq" | "custom"; model: string };
@@ -180,6 +183,70 @@ function safeInlineCode(code: string) {
   return code.replace(/<\/script/gi, "<\\/script").replace(/<\/style/gi, "<\\/style");
 }
 
+function getPreviewPageTitle(file: WorkspaceFile) {
+  const title = file.content.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1]
+    ?.replace(/<[^>]*>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return title || file.name.split("/").at(-1) || file.name;
+}
+
+function createPreviewNavigationScript(files: WorkspaceFile[], activeName: string) {
+  const htmlPaths = files.filter((file) => ["html", "htm"].includes(extensionOf(file.name))).map((file) => file.name);
+  const fileDirectory = activeName.includes("/") ? activeName.slice(0, activeName.lastIndexOf("/")) : "";
+  const safePaths = safeInlineCode(JSON.stringify(htmlPaths));
+  const safeDirectory = safeInlineCode(JSON.stringify(fileDirectory.split("/").filter(Boolean)));
+  return `(() => {
+    const availablePages = ${safePaths};
+    const baseDirectory = ${safeDirectory};
+    const findLocalPage = (href) => {
+      if (/^(?:[a-z][a-z\\d+.-]*:|\\/\\/|#)/i.test(href)) return null;
+      let path = href.split(/[?#]/, 1)[0];
+      try { path = decodeURIComponent(path); } catch { return null; }
+      const segments = path.startsWith("/") ? [] : [...baseDirectory];
+      for (const segment of path.split("/")) {
+        if (!segment || segment === ".") continue;
+        if (segment === "..") {
+          if (!segments.length) return null;
+          segments.pop();
+        } else {
+          segments.push(segment);
+        }
+      }
+      const candidate = segments.join("/");
+      return availablePages.find((filePath) => filePath.toLowerCase() === candidate.toLowerCase()) ?? null;
+    };
+    const openExternalPage = (href) => {
+      if (/^https?:\\/\\//i.test(href) || href.startsWith("//")) {
+        try { return new URL(href, document.referrer || "https://courseup.invalid/").href; } catch { return null; }
+      }
+      if (/^(?:www\\.)?(?:[a-z0-9-]+\\.)+[a-z]{2,}(?::\\d+)?(?:[/?#]|$)/i.test(href)) return "https://" + href;
+      return null;
+    };
+    document.addEventListener("click", (event) => {
+      const target = event.target;
+      const anchor = target instanceof Element ? target.closest("a[href]") : null;
+      if (!anchor) return;
+      const href = anchor.getAttribute("href")?.trim();
+      if (!href || href.startsWith("#")) return;
+      const localPage = findLocalPage(href);
+      if (localPage) {
+        event.preventDefault();
+        parent.postMessage({ type: "code-preview-navigate", path: localPage }, "*");
+        return;
+      }
+      const externalUrl = openExternalPage(href);
+      if (externalUrl) {
+        event.preventDefault();
+        parent.postMessage({ type: "code-preview-external-navigation", url: externalUrl }, "*");
+        return;
+      }
+      event.preventDefault();
+      parent.postMessage({ type: "code-preview-navigation-blocked", href }, "*");
+    }, true);
+  })();`;
+}
+
 function isNodeConsoleOnlyScript(source: string) {
   const statements = source
     .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -233,7 +300,8 @@ function createWebDocument(files: WorkspaceFile[], activeName: string, notifyRun
   const bridge = `(() => { const send = (level, args) => parent.postMessage({ type: 'code-output', level, text: args.map((value) => { try { return typeof value === 'string' ? value : JSON.stringify(value); } catch { return String(value); } }).join(' ') }, '*'); ['log', 'info', 'warn', 'error'].forEach((level) => { const original = console[level]; console[level] = (...args) => { send(level === 'error' ? 'error' : 'log', args); original.apply(console, args); }; }); window.onerror = (message, source, line, column) => send('error', [message + ' (' + line + ':' + column + ')']); window.addEventListener('unhandledrejection', (event) => send('error', [event.reason instanceof Error ? event.reason.message : String(event.reason)])); })();`;
   const script = selectedScript ? `<script>${safeInlineCode(selectedScript)}<\/script>` : "";
   const completionScript = notifyRunComplete ? `<script>queueMicrotask(() => parent.postMessage({ type: 'code-run-complete' }, '*'));<\/script>` : "";
-  const security = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"><script>${bridge}<\/script>`;
+  const navigation = createPreviewNavigationScript(files, activeName);
+  const security = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"><script>${bridge}<\/script><script>${safeInlineCode(navigation)}<\/script>`;
   let document = pageWithScripts;
   if (!/<html(?:\s|>)/i.test(document)) document = `<!doctype html><html><head></head><body>${document}</body></html>`;
   if (/<head(?:\s|>)/i.test(document)) {
@@ -248,7 +316,7 @@ function createWebDocument(files: WorkspaceFile[], activeName: string, notifyRun
   return document;
 }
 
-function createReactDocument(compiledCode: string, source: string, platform: "web" | "native", device: "iphone" | "samsung") {
+function createReactDocument(compiledCode: string, source: string, platform: "web" | "native", device: "iphone" | "samsung", files: WorkspaceFile[], activeName: string) {
   const safeBundle = JSON.stringify(safeInlineCode(compiledCode));
   const libraryNames = [
     "axios",
@@ -272,12 +340,14 @@ function createReactDocument(compiledCode: string, source: string, platform: "we
     },
   });
   const bridge = `const send = (level, args) => parent.postMessage({ type: 'code-output', level, text: args.map((value) => { try { return typeof value === 'string' ? value : JSON.stringify(value); } catch { return String(value); } }).join(' ') }, '*'); ['log', 'info', 'warn', 'error'].forEach((level) => { const original = console[level]; console[level] = (...args) => { send(level === 'error' ? 'error' : 'log', args); original.apply(console, args); }; }); window.onerror = (message, source, line, column) => send('error', [message + ' (' + line + ':' + column + ')']); window.addEventListener('unhandledrejection', (event) => send('error', [event.reason instanceof Error ? event.reason.message : String(event.reason)]));`;
+  const navigation = platform === "web" ? createPreviewNavigationScript(files, activeName) : "";
   const deviceName = device === "iphone" ? "iPhone 15 Pro Max" : "Samsung S25 Ultra";
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://esm.sh; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"><script type="importmap">${importMap}</script><style>html,body,#root{min-height:100%;margin:0}body{font-family:system-ui,sans-serif}</style></head><body><div id="root"></div><script>${bridge}<\/script><script type="module">import React from 'react'; import { createRoot } from 'react-dom/client'; import * as Native from 'react-native'; const compiled = ${safeBundle}; const libraryNames = ${JSON.stringify(libraryNames)}; const storageValues = new Map(); const asyncStorage = { getItem: async (key) => storageValues.get(key) ?? null, setItem: async (key, value) => { storageValues.set(key, String(value)); }, removeItem: async (key) => { storageValues.delete(key); }, clear: async () => { storageValues.clear(); } }; try { const importedLibraries = {}; await Promise.all(libraryNames.map(async (name) => { importedLibraries[name] = await import(name); })); const modules = { react: React, 'react-dom': await import('react-dom'), 'react-dom/client': { createRoot }, 'react-native': Native, 'react-native-web': Native, ...importedLibraries, '@react-native-async-storage/async-storage': { __esModule: true, default: asyncStorage }, 'react-native-async-storage/async-storage': { __esModule: true, default: asyncStorage } }; window.React = React; const module = { exports: {} }; const requireModule = (name) => { if (!modules[name]) throw new Error('Import belum didukung: ' + name); return modules[name]; }; new Function('module', 'exports', 'require', 'React', compiled)(module, module.exports, requireModule, React); const App = module.exports.default || module.exports.App; if (!App) throw new Error('Buat komponen App sebagai export default.'); createRoot(document.getElementById('root')).render(React.createElement(App)); parent.postMessage({type:'code-output',level:'info',text:'Preview ${platform === "native" ? `React Native Web di ${deviceName}` : "React web"} aktif.'},'*'); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); }</script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://esm.sh; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"><script type="importmap">${importMap}</script><style>html,body,#root{min-height:100%;margin:0}body{font-family:system-ui,sans-serif}</style></head><body><div id="root"></div><script>${bridge}<\/script><script>${safeInlineCode(navigation)}<\/script><script type="module">import React from 'react'; import { createRoot } from 'react-dom/client'; import * as Native from 'react-native'; const compiled = ${safeBundle}; const libraryNames = ${JSON.stringify(libraryNames)}; const storageValues = new Map(); const asyncStorage = { getItem: async (key) => storageValues.get(key) ?? null, setItem: async (key, value) => { storageValues.set(key, String(value)); }, removeItem: async (key) => { storageValues.delete(key); }, clear: async () => { storageValues.clear(); } }; try { const importedLibraries = {}; await Promise.all(libraryNames.map(async (name) => { importedLibraries[name] = await import(name); })); const modules = { react: React, 'react-dom': await import('react-dom'), 'react-dom/client': { createRoot }, 'react-native': Native, 'react-native-web': Native, ...importedLibraries, '@react-native-async-storage/async-storage': { __esModule: true, default: asyncStorage }, 'react-native-async-storage/async-storage': { __esModule: true, default: asyncStorage } }; window.React = React; const module = { exports: {} }; const requireModule = (name) => { if (!modules[name]) throw new Error('Import belum didukung: ' + name); return modules[name]; }; new Function('module', 'exports', 'require', 'React', compiled)(module, module.exports, requireModule, React); const App = module.exports.default || module.exports.App; if (!App) throw new Error('Buat komponen App sebagai export default.'); createRoot(document.getElementById('root')).render(React.createElement(App)); parent.postMessage({type:'code-output',level:'info',text:'Preview ${platform === "native" ? `React Native Web di ${deviceName}` : "React web"} aktif.'},'*'); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); }</script></body></html>`;
 }
 
-function createPhpDocument(htmlText: string) {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"></head><body>${htmlText}</body></html>`;
+function createPhpDocument(htmlText: string, files: WorkspaceFile[], activeName: string) {
+  const navigation = safeInlineCode(createPreviewNavigationScript(files, activeName));
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"><script>${navigation}<\/script></head><body>${htmlText}</body></html>`;
 }
 
 function createPythonDocument(source: string) {
@@ -323,7 +393,7 @@ function CodeMirrorEditor({ value, mode, theme, onChange, ariaLabel, editorInsta
     onChangeRef.current = onChange;
   }, [onChange]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const textarea = textareaRef.current;
     if (!textarea) return;
 
@@ -359,7 +429,7 @@ function CodeMirrorEditor({ value, mode, theme, onChange, ariaLabel, editorInsta
       editorRef.current = null;
       editorInstanceRef.current = null;
     };
-  }, []);
+  }, [editorInstanceRef]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -426,6 +496,8 @@ export default function CodeStudio({ userId }: { userId: number }) {
   const [previewDocument, setPreviewDocument] = useState("");
   const [previewKind, setPreviewKind] = useState<PreviewKind | null>(null);
   const [previewRunId, setPreviewRunId] = useState(0);
+  const [previewNavigation, setPreviewNavigation] = useState<PreviewNavigation>({ pages: [], index: -1 });
+  const [externalPreview, setExternalPreview] = useState<ExternalPreview | null>(null);
   const [isPreviewPaneHidden, setIsPreviewPaneHidden] = useState(true);
   const [isDirty, setIsDirty] = useState(false);
   const [savedFiles, setSavedFiles] = useState<WorkspaceFile[]>([]);
@@ -455,6 +527,19 @@ export default function CodeStudio({ userId }: { userId: number }) {
   const [runMenuOpen, setRunMenuOpen] = useState(false);
   const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
   const [runActionError, setRunActionError] = useState("");
+  const showExternalPreview = useCallback((href: string) => {
+    try {
+      const url = new URL(href);
+      if (url.protocol !== "http:" && url.protocol !== "https:") {
+        setRunActionError("Tautan eksternal hanya mendukung HTTP atau HTTPS.");
+        return;
+      }
+      setExternalPreview({ href: url.href, hostname: url.hostname });
+      setRunActionError("");
+    } catch {
+      setRunActionError("Tautan eksternal tidak valid.");
+    }
+  }, []);
   const [blockedPreviewUrl, setBlockedPreviewUrl] = useState("");
   const [previewSessionId, setPreviewSessionId] = useState("");
   const [problemsCopyStatus, setProblemsCopyStatus] = useState("");
@@ -471,6 +556,8 @@ export default function CodeStudio({ userId }: { userId: number }) {
   const [renameName, setRenameName] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ExplorerItem | null>(null);
   const [deleteError, setDeleteError] = useState("");
+  const [moveTarget, setMoveTarget] = useState<ExplorerItem | null>(null);
+  const [moveDestination, setMoveDestination] = useState("");
   const [problemsOpen, setProblemsOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [newFileError, setNewFileError] = useState("");
@@ -492,6 +579,11 @@ export default function CodeStudio({ userId }: { userId: number }) {
   const previewRef = useRef<HTMLIFrameElement>(null);
   const phpWasmWorkerRef = useRef<Worker | null>(null);
   const phpWasmTimeoutRef = useRef<number | null>(null);
+  const workspaceFilesRef = useRef(files);
+  const workspaceFoldersRef = useRef(folders);
+  const activeWorkspaceFileRef = useRef(activeName);
+  const workspaceStorageKeyRef = useRef(localWorkspaceKey);
+  const workspaceReadyRef = useRef(ready);
   const runButtonRef = useRef<HTMLButtonElement>(null);
   const runCodeRef = useRef<(() => void) | null>(null);
   const addOutputRef = useRef<((text: string, level?: OutputLine["level"]) => void) | null>(null);
@@ -504,10 +596,41 @@ export default function CodeStudio({ userId }: { userId: number }) {
     element?.setAttribute("directory", "");
   }, []);
   const draggedItemRef = useRef<ExplorerItem | null>(null);
-  const pointerDragRef = useRef<{ pointerId: number; item: ExplorerItem; targetFolder: string | null } | null>(null);
+  const pointerDragRef = useRef<{ pointerId: number; item: ExplorerItem; startX: number; startY: number; moved: boolean } | null>(null);
+  const pointerDragCleanupRef = useRef<(() => void) | null>(null);
+  const suppressMoveClickUntilRef = useRef(0);
   const nextLogId = useRef(1);
   const nextAiMessageId = useRef(1);
   const aiMessagesEndRef = useRef<HTMLDivElement>(null);
+
+  workspaceFilesRef.current = files;
+  workspaceFoldersRef.current = folders;
+  activeWorkspaceFileRef.current = activeName;
+  workspaceStorageKeyRef.current = localWorkspaceKey;
+  workspaceReadyRef.current = ready;
+
+  const persistCurrentWorkspaceLocally = useCallback(() => {
+    const storageKey = workspaceStorageKeyRef.current;
+    if (!workspaceReadyRef.current || !storageKey) return;
+
+    let snapshot = workspaceFilesRef.current;
+    const activeNameSnapshot = activeWorkspaceFileRef.current;
+    const editor = mobileEditorRef.current;
+    if (activeNameSnapshot && editor) {
+      const currentContent = editor.getValue();
+      snapshot = snapshot.map((file) => file.name === activeNameSnapshot && file.content !== currentContent
+        ? { ...file, content: currentContent }
+        : file);
+    }
+
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({ files: snapshot, folders: workspaceFoldersRef.current }));
+    } catch {
+      setSyncState("error");
+      setSyncMessage("Workspace lokal gagal disimpan; periksa ruang penyimpanan browser");
+      setIsDirty(true);
+    }
+  }, []);
 
   function stopPhpWasmWorker() {
     phpWasmWorkerRef.current?.terminate();
@@ -521,6 +644,7 @@ export default function CodeStudio({ userId }: { userId: number }) {
   useEffect(() => () => {
     phpWasmWorkerRef.current?.terminate();
     if (phpWasmTimeoutRef.current !== null) window.clearTimeout(phpWasmTimeoutRef.current);
+    pointerDragCleanupRef.current?.();
   }, []);
 
   useEffect(() => {
@@ -537,6 +661,25 @@ export default function CodeStudio({ userId }: { userId: number }) {
     const updateViewport = (event: MediaQueryListEvent) => setIsDesktopViewport(event.matches);
     mediaQuery.addEventListener("change", updateViewport);
     return () => mediaQuery.removeEventListener("change", updateViewport);
+  }, []);
+
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const updateVisualViewport = () => {
+      document.documentElement.style.setProperty("--code-visual-viewport-height", `${viewport?.height ?? window.innerHeight}px`);
+      document.documentElement.style.setProperty("--code-visual-viewport-top", `${viewport?.offsetTop ?? 0}px`);
+    };
+    updateVisualViewport();
+    viewport?.addEventListener("resize", updateVisualViewport);
+    viewport?.addEventListener("scroll", updateVisualViewport);
+    window.addEventListener("resize", updateVisualViewport);
+    return () => {
+      viewport?.removeEventListener("resize", updateVisualViewport);
+      viewport?.removeEventListener("scroll", updateVisualViewport);
+      window.removeEventListener("resize", updateVisualViewport);
+      document.documentElement.style.removeProperty("--code-visual-viewport-height");
+      document.documentElement.style.removeProperty("--code-visual-viewport-top");
+    };
   }, []);
 
   useEffect(() => {
@@ -615,6 +758,7 @@ export default function CodeStudio({ userId }: { userId: number }) {
   const activeExtension = activeFile ? extensionOf(activeFile.name) : "";
   const activeSource = activeFile?.content ?? "";
   const activeLineCount = activeSource.split(/\r?\n/).length;
+  const isNativePreview = previewKind === "native";
   const isRunSessionForDifferentFile = Boolean(runFileNameRef.current && runFileNameRef.current !== activeName);
   const isPhpExecutionLoading = isPhpLoading && !isRunSessionForDifferentFile;
   const canRun = hasOpenFile && ["html", "php", "py", "js", "mjs", "cjs", "jsx", "tsx"].includes(activeExtension);
@@ -908,6 +1052,44 @@ export default function CodeStudio({ userId }: { userId: number }) {
         setIsOutputLoading(false);
         return;
       }
+      if (event.data.type === "code-preview-navigate") {
+        const path = event.data.path;
+        if (typeof path !== "string") return;
+        const file = files.find((candidate) => candidate.name.toLowerCase() === path.toLowerCase());
+        if (!file || !["html", "htm"].includes(extensionOf(file.name))) {
+          setRunActionError(`Halaman "${path}" tidak ditemukan di workspace.`);
+          return;
+        }
+        const document = createWebDocument(files, file.name);
+        const page: PreviewPage = { path: file.name, title: getPreviewPageTitle(file), document, kind: "web" };
+        const pages = [...previewNavigation.pages.slice(0, previewNavigation.index + 1), page].slice(-30);
+        setPreviewNavigation({ pages, index: pages.length - 1 });
+        setExternalPreview(null);
+        setPreviewDocument(document);
+        setPreviewKind("web");
+        setPreviewRunId((current) => current + 1);
+        setRunActionError("");
+        return;
+      }
+      if (event.data.type === "code-preview-external-navigation") {
+        if (typeof event.data.url !== "string") return;
+        try {
+          const url = new URL(event.data.url);
+          if (url.protocol !== "https:" && url.protocol !== "http:") return;
+          showExternalPreview(url.href);
+          setRunActionError("");
+        } catch {
+          setRunActionError("Tautan eksternal tidak valid.");
+        }
+        return;
+      }
+      if (event.data.type === "code-preview-navigation-blocked") {
+        const href = typeof event.data.href === "string" ? event.data.href : "";
+        setRunActionError(href
+          ? `Navigasi "${href}" dibatasi. Gunakan file HTML project atau tautan HTTP/HTTPS.`
+          : "Navigasi link dibatasi di preview.");
+        return;
+      }
       if (event.data.type !== "code-output") return;
       const level = event.data.level === "error" ? "error" : event.data.level === "info" ? "info" : "log";
       const text = String(event.data.text ?? "");
@@ -916,7 +1098,7 @@ export default function CodeStudio({ userId }: { userId: number }) {
     }
     window.addEventListener("message", receivePreviewMessage);
     return () => window.removeEventListener("message", receivePreviewMessage);
-  }, []);
+  }, [files, previewNavigation, showExternalPreview]);
 
   useEffect(() => {
     function runShortcut(event: globalThis.KeyboardEvent) {
@@ -936,12 +1118,26 @@ export default function CodeStudio({ userId }: { userId: number }) {
   useEffect(() => {
     if (!isDirty) return;
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      persistCurrentWorkspaceLocally();
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", warnBeforeUnload);
     return () => window.removeEventListener("beforeunload", warnBeforeUnload);
-  }, [isDirty]);
+  }, [isDirty, persistCurrentWorkspaceLocally]);
+
+  useEffect(() => {
+    const flushOnPageHide = () => persistCurrentWorkspaceLocally();
+    const flushWhenHidden = () => {
+      if (document.visibilityState === "hidden") persistCurrentWorkspaceLocally();
+    };
+    window.addEventListener("pagehide", flushOnPageHide);
+    document.addEventListener("visibilitychange", flushWhenHidden);
+    return () => {
+      window.removeEventListener("pagehide", flushOnPageHide);
+      document.removeEventListener("visibilitychange", flushWhenHidden);
+    };
+  }, [persistCurrentWorkspaceLocally]);
 
   useEffect(() => {
     let active = true;
@@ -1541,6 +1737,8 @@ export default function CodeStudio({ userId }: { userId: number }) {
   }
 
   function clearExplorerDrag() {
+    pointerDragCleanupRef.current?.();
+    pointerDragCleanupRef.current = null;
     draggedItemRef.current = null;
     pointerDragRef.current = null;
     setDraggedItem(null);
@@ -1573,28 +1771,53 @@ export default function CodeStudio({ userId }: { userId: number }) {
 
   function startPointerExplorerDrag(event: ReactPointerEvent<HTMLButtonElement>, item: ExplorerItem) {
     if (event.pointerType === "mouse") return;
-    event.preventDefault();
-    pointerDragRef.current = { pointerId: event.pointerId, item, targetFolder: null };
+    event.stopPropagation();
+    pointerDragRef.current = {
+      pointerId: event.pointerId,
+      item,
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+    };
     draggedItemRef.current = item;
     setDraggedItem(item);
-    event.currentTarget.setPointerCapture(event.pointerId);
+    const handlePointerMove = (pointerEvent: PointerEvent) => {
+      const activeDrag = pointerDragRef.current;
+      if (!activeDrag || activeDrag.pointerId !== pointerEvent.pointerId) return;
+      if (pointerEvent.cancelable) pointerEvent.preventDefault();
+      if (!activeDrag.moved && Math.hypot(pointerEvent.clientX - activeDrag.startX, pointerEvent.clientY - activeDrag.startY) < 8) return;
+      activeDrag.moved = true;
+      const targetFolder = getDropFolderAtPoint(pointerEvent.clientX, pointerEvent.clientY);
+      const validTarget = targetFolder !== null && canDropExplorerItem(activeDrag.item, targetFolder) ? targetFolder : null;
+      setDropTargetFolder(validTarget);
+    };
+    const finishPointerDrag = (pointerEvent: PointerEvent, cancelled: boolean) => {
+      const activeDrag = pointerDragRef.current;
+      if (!activeDrag || activeDrag.pointerId !== pointerEvent.pointerId) return;
+      const targetFolder = !cancelled && activeDrag.moved
+        ? getDropFolderAtPoint(pointerEvent.clientX, pointerEvent.clientY)
+        : null;
+      if (activeDrag.moved && !cancelled) suppressMoveClickUntilRef.current = Date.now() + 500;
+      clearExplorerDrag();
+      if (targetFolder !== null) moveExplorerItem(activeDrag.item, targetFolder);
+    };
+    const handlePointerUp = (pointerEvent: PointerEvent) => finishPointerDrag(pointerEvent, false);
+    const handlePointerCancel = (pointerEvent: PointerEvent) => finishPointerDrag(pointerEvent, true);
+
+    document.addEventListener("pointermove", handlePointerMove, { passive: false });
+    document.addEventListener("pointerup", handlePointerUp);
+    document.addEventListener("pointercancel", handlePointerCancel);
+    pointerDragCleanupRef.current = () => {
+      document.removeEventListener("pointermove", handlePointerMove);
+      document.removeEventListener("pointerup", handlePointerUp);
+      document.removeEventListener("pointercancel", handlePointerCancel);
+    };
   }
 
-  function updatePointerExplorerDrag(event: ReactPointerEvent<HTMLButtonElement>) {
-    const activeDrag = pointerDragRef.current;
-    if (!activeDrag || activeDrag.pointerId !== event.pointerId) return;
-    const targetFolder = getDropFolderAtPoint(event.clientX, event.clientY);
-    const validTarget = targetFolder !== null && canDropExplorerItem(activeDrag.item, targetFolder) ? targetFolder : null;
-    activeDrag.targetFolder = validTarget;
-    setDropTargetFolder(validTarget);
-  }
-
-  function finishPointerExplorerDrag(event: ReactPointerEvent<HTMLButtonElement>, cancelled = false) {
-    const activeDrag = pointerDragRef.current;
-    if (!activeDrag || activeDrag.pointerId !== event.pointerId) return;
-    const targetFolder = cancelled ? null : getDropFolderAtPoint(event.clientX, event.clientY) ?? activeDrag.targetFolder;
-    clearExplorerDrag();
-    if (targetFolder !== null) moveExplorerItem(activeDrag.item, targetFolder);
+  function openExplorerMoveDialog(item: ExplorerItem) {
+    if (Date.now() < suppressMoveClickUntilRef.current) return;
+    setMoveTarget(item);
+    setMoveDestination(parentFolderPaths(item.path).at(-1) ?? "");
   }
 
   async function saveWorkspace(workspaceFiles?: WorkspaceFile[]) {
@@ -1929,6 +2152,8 @@ export default function CodeStudio({ userId }: { userId: number }) {
     setIsOutputLoading(false);
     setPreviewDocument("");
     setPreviewKind(null);
+    setPreviewNavigation({ pages: [], index: -1 });
+    setExternalPreview(null);
     setRunMenuOpen(false);
     setDeviceMenuOpen(false);
     if (previewSessionId) {
@@ -1949,6 +2174,27 @@ export default function CodeStudio({ userId }: { userId: number }) {
       setActivePanel("editor");
       if (pathname !== "/code") router.push("/code");
     }
+  }
+
+  function setPreviewStartPage(path: string, document: string, kind: PreviewKind, content?: string) {
+    const file = files.find((candidate) => candidate.name === path);
+    setExternalPreview(null);
+    setPreviewNavigation({
+      pages: [{ path, title: getPreviewPageTitle({ name: path, content: content ?? file?.content ?? "" }), document, kind }],
+      index: 0,
+    });
+  }
+
+  function navigatePreviewHistory(direction: -1 | 1) {
+    const index = previewNavigation.index + direction;
+    const page = previewNavigation.pages[index];
+    if (!page) return;
+    setPreviewNavigation({ ...previewNavigation, index });
+    setExternalPreview(null);
+    setPreviewDocument(page.document);
+    setPreviewKind(page.kind);
+    setPreviewRunId((current) => current + 1);
+    setRunActionError("");
   }
 
   function renderExplorerNodes(nodes: ExplorerNode[], depth = 0): ReactNode {
@@ -1976,7 +2222,7 @@ export default function CodeStudio({ userId }: { userId: number }) {
               {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}{expanded ? <FolderOpen size={14} color="var(--gold)" /> : <Folder size={14} color="var(--gold)" />}<span>{node.name}</span>
             </button>
             <div className="code-explorer-item-actions">
-              <button type="button" className="code-explorer-drag-handle" aria-label={`Seret folder ${node.path}`} title="Tahan lalu seret ke folder tujuan" onPointerDown={(event) => startPointerExplorerDrag(event, { kind: "folder", path: node.path })} onPointerMove={updatePointerExplorerDrag} onPointerUp={finishPointerExplorerDrag} onPointerCancel={(event) => finishPointerExplorerDrag(event, true)}><GripVertical size={13} /></button>
+              <button type="button" className="code-explorer-drag-handle" aria-label={`Pindahkan folder ${node.path}`} title="Seret ke tujuan, atau ketuk untuk memilih folder tujuan" onClick={() => openExplorerMoveDialog({ kind: "folder", path: node.path })} onPointerDown={(event) => startPointerExplorerDrag(event, { kind: "folder", path: node.path })}><GripVertical size={13} /></button>
               <button type="button" aria-label={`Rename folder ${node.path}`} title="Rename folder" onClick={() => openRenameDialog({ kind: "folder", path: node.path })}><Pencil size={12} /></button>
               <button type="button" className="code-explorer-delete" aria-label={`Hapus folder ${node.path}`} title="Hapus folder" onClick={() => requestDelete({ kind: "folder", path: node.path })}><Trash2 size={12} /></button>
             </div>
@@ -1998,7 +2244,7 @@ export default function CodeStudio({ userId }: { userId: number }) {
           onDragEnd={clearExplorerDrag}
         >{fileTypeIcon(node.name)}<span>{node.name.split("/").at(-1)}</span></button>
         <div className="code-explorer-item-actions">
-          <button type="button" className="code-explorer-drag-handle" aria-label={`Seret file ${node.path}`} title="Tahan lalu seret ke folder tujuan" onPointerDown={(event) => startPointerExplorerDrag(event, { kind: "file", path: node.path })} onPointerMove={updatePointerExplorerDrag} onPointerUp={finishPointerExplorerDrag} onPointerCancel={(event) => finishPointerExplorerDrag(event, true)}><GripVertical size={13} /></button>
+          <button type="button" className="code-explorer-drag-handle" aria-label={`Pindahkan file ${node.path}`} title="Seret ke tujuan, atau ketuk untuk memilih folder tujuan" onClick={() => openExplorerMoveDialog({ kind: "file", path: node.path })} onPointerDown={(event) => startPointerExplorerDrag(event, { kind: "file", path: node.path })}><GripVertical size={13} /></button>
           <button type="button" aria-label={`Rename file ${node.path}`} title="Rename file" onClick={() => openRenameDialog({ kind: "file", path: node.path })}><Pencil size={12} /></button>
           <button type="button" className="code-explorer-delete" aria-label={`Hapus file ${node.path}`} title="Hapus file" onClick={() => requestDelete({ kind: "file", path: node.path })}><Trash2 size={12} /></button>
         </div>
@@ -2051,8 +2297,10 @@ export default function CodeStudio({ userId }: { userId: number }) {
         return;
       }
       if (message.output.trim()) addOutput(message.output.trim(), "error");
-      setPreviewDocument(createPhpDocument(message.html));
+      const document = createPhpDocument(message.html, files, activeName);
+      setPreviewDocument(document);
       setPreviewKind("php");
+      setPreviewStartPage(activeName, document, "php", message.html);
     };
     worker.onerror = (event) => {
       failRun(event.message || "Worker PHP WebAssembly gagal dijalankan.");
@@ -2083,6 +2331,8 @@ export default function CodeStudio({ userId }: { userId: number }) {
     setActivePanel("preview");
     setPreviewDocument("");
     setPreviewKind(null);
+    setPreviewNavigation({ pages: [], index: -1 });
+    setExternalPreview(null);
     setRunActionError("");
 
     if (pythonMode) {
@@ -2116,8 +2366,10 @@ export default function CodeStudio({ userId }: { userId: number }) {
           plugins: ["transform-modules-commonjs"],
         }).code;
         if (!compiled) throw new Error("Compiler tidak menghasilkan output.");
-        setPreviewDocument(createReactDocument(compiled, activeSource, nativeMode ? "native" : "web", device));
+        const document = createReactDocument(compiled, activeSource, nativeMode ? "native" : "web", device, files, activeName);
+        setPreviewDocument(document);
         setPreviewKind(nativeMode ? "native" : "web");
+        if (!nativeMode) setPreviewStartPage(activeName, document, "web");
         addOutput("✓ Compile berhasil. Preview siap.", "info");
       } catch (error) {
         const message = error instanceof Error ? error.message : "Compile React gagal.";
@@ -2135,8 +2387,10 @@ export default function CodeStudio({ userId }: { userId: number }) {
 
     addOutput("> npm run dev", "info");
     addOutput("> Menjalankan preview web...", "info");
-    setPreviewDocument(createWebDocument(files, activeName));
+    const document = createWebDocument(files, activeName);
+    setPreviewDocument(document);
     setPreviewKind("web");
+    setPreviewStartPage(activeName, document, "web");
     addOutput("Preview diperbarui. Buka console untuk melihat log JavaScript.", "info");
   }
   runCodeRef.current = () => { void runCode(); };
@@ -2181,7 +2435,7 @@ export default function CodeStudio({ userId }: { userId: number }) {
   }
 
   const nativeDeviceSelected = previewSize === "iphone" || previewSize === "samsung";
-  const previewIsMobile = (nativeMode && (nativeDeviceSelected || !isRunRoute)) || previewSize === "mobile";
+  const previewIsMobile = (isNativePreview && (nativeDeviceSelected || !isRunRoute)) || previewSize === "mobile";
   const selectedDevice = previewSize === "samsung" ? "samsung" : "iphone";
   const projectTypeLabel = nativeMode ? "React-Native" : reactMode ? "Website-React" : phpMode ? "Website-PHP" : pythonMode ? "Python" : nodeConsoleMode ? "Node.js" : activeExtension === "html" ? "Website-HTML" : "Website-JS";
 
@@ -2352,7 +2606,6 @@ export default function CodeStudio({ userId }: { userId: number }) {
           {hasOpenFile ? <div className="code-editor-body">
             <button type="button" className="code-mobile-editor-fab" aria-label="Gulir editor" title="Gulir editor" onClick={(event) => { const body = event.currentTarget.parentElement?.querySelector(".CodeMirror-scroll") ?? event.currentTarget.parentElement; body?.scrollTo({ top: body.scrollHeight, behavior: "smooth" }); }}><ChevronDown size={20} /></button>
             <CodeMirrorEditor
-              key={activeFile?.name}
               value={activeFile?.content ?? ""}
               mode={editorModeForName(activeFile?.name ?? "js")}
               theme="material-darker"
@@ -2391,11 +2644,11 @@ export default function CodeStudio({ userId }: { userId: number }) {
           {hasOpenFile && <div className="code-problems-bar">
             <button type="button" className={`code-problems-button ${problemLines.length ? "has-errors" : ""}`} aria-label={`${problemLines.length} masalah`} onClick={() => setProblemsOpen(true)}><CircleAlert size={12} /><span>{problemLines.length} Masalah</span></button>
           </div>}
-          {hasOpenFile && <div className="code-mobile-shortcuts" aria-label="Pintasan editor">
+          {hasOpenFile && <div className="code-mobile-shortcuts" aria-label="Pintasan editor" onMouseDown={(event) => event.preventDefault()}>
             <div><button type="button" className={mobileControlActive ? "is-active" : ""} aria-label="Control" aria-pressed={mobileControlActive} onClick={() => { setMobileControlActive((active) => !active); const editor = mobileEditorRef.current; if (editor) focusCodeEditor(editor); }}>CTRL</button><button type="button" title={mobileShiftActive ? "Kurangi indentasi" : "Tambah indentasi"} aria-label={mobileShiftActive ? "Kurangi indentasi" : "Tambah indentasi"} onClick={() => { const editor = mobileEditorRef.current; if (!editor) return; focusCodeEditor(editor); editor.execCommand(mobileShiftActive ? "indentLess" : "indentMore"); }}>→|</button><button type="button" className={mobileShiftActive ? "is-active" : ""} aria-label="Shift" aria-pressed={mobileShiftActive} onClick={() => { const active = !mobileShiftActive; setMobileShiftActive(active); const editor = mobileEditorRef.current; if (!editor) return; editor.setExtending(active); focusCodeEditor(editor); }}>SHFT</button></div>
             <div><button type="button" title="Simpan" aria-label="Simpan workspace" onClick={() => void saveWorkspace()}><Save size={14} /></button><button type="button" title="Cari" aria-label="Cari dalam berkas" onClick={() => setMobileSearchOpen(true)}><Search size={14} /></button>{canRun && <button type="button" title="Preview" aria-label="Jalankan file aktif" onClick={() => void runCode()}><Play size={14} /></button>}<button type="button" title="Batalkan modifier" aria-label="Batalkan modifier" onClick={clearMobileEditorModifiers}>ESC</button></div>
           </div>}
-          {hasOpenFile && <div className="code-mobile-direction-keys" aria-label="Navigasi kursor"><button type="button" aria-label="Sisipkan tanda kurang dari" onClick={() => insertMobileEditorText("<")}>&lt;</button><button type="button" aria-label="Sisipkan tanda lebih dari" onClick={() => insertMobileEditorText(">")}>&gt;</button><button type="button" aria-label="Pindah ke baris sebelumnya" onClick={() => moveMobileEditorCursor("up")}>↑</button><button type="button" aria-label="Pindah ke baris berikutnya" onClick={() => moveMobileEditorCursor("down")}>↓</button><button type="button" aria-label="Baris baru" onClick={handleMobileEditorEnter}>↵</button><button type="button" aria-label="Pindah ke kiri" onClick={() => moveMobileEditorCursor("left")}>←</button><button type="button" aria-label="Pindah ke kanan" onClick={() => moveMobileEditorCursor("right")}>→</button></div>}
+          {hasOpenFile && <div className="code-mobile-direction-keys" aria-label="Navigasi kursor" onMouseDown={(event) => event.preventDefault()}><button type="button" aria-label="Sisipkan tanda kurang dari" onClick={() => insertMobileEditorText("<")}>&lt;</button><button type="button" aria-label="Sisipkan tanda lebih dari" onClick={() => insertMobileEditorText(">")}>&gt;</button><button type="button" aria-label="Pindah ke baris sebelumnya" onClick={() => moveMobileEditorCursor("up")}>↑</button><button type="button" aria-label="Pindah ke baris berikutnya" onClick={() => moveMobileEditorCursor("down")}>↓</button><button type="button" aria-label="Baris baru" onClick={handleMobileEditorEnter}>↵</button><button type="button" aria-label="Pindah ke kiri" onClick={() => moveMobileEditorCursor("left")}>←</button><button type="button" aria-label="Pindah ke kanan" onClick={() => moveMobileEditorCursor("right")}>→</button></div>}
           {hasOpenFile && <div className="code-mobile-home-indicator"><span /></div>}
         </section>
 
@@ -2408,7 +2661,7 @@ export default function CodeStudio({ userId }: { userId: number }) {
             {rightPanel === "output" && <button type="button" className="code-right-close" aria-label="Tutup panel output" title="Tutup panel output" onClick={closeRightPanel}><X size={15} /></button>}
             {rightPanel === "ai" && <button type="button" className="code-right-close" aria-label="Tutup panel AI" title="Tutup panel AI" onClick={closeRightPanel}><X size={15} /></button>}
             {rightPanel === "preview" && <div className="code-preview-controls">
-              {nativeMode ? <div className="code-device-picker" aria-label="Bingkai preview mobile">
+              {isNativePreview ? <div className="code-device-picker" aria-label="Bingkai preview mobile">
                 <button type="button" className={selectedDevice === "iphone" ? "is-active" : ""} onClick={() => selectNativeDevice("iphone")} title="Preview iPhone 15 Pro Max">iPhone 15 Pro Max</button>
                 <button type="button" className={selectedDevice === "samsung" ? "is-active" : ""} onClick={() => selectNativeDevice("samsung")} title="Preview Samsung S25 Ultra">Samsung S25 Ultra</button>
               </div> : <div className="code-view-picker" aria-label="Ukuran preview web">
@@ -2419,15 +2672,35 @@ export default function CodeStudio({ userId }: { userId: number }) {
             </div>}
             {rightPanel === "preview" && <button type="button" className="code-right-close is-after-controls" aria-label="Tutup panel preview" title="Tutup panel preview" onClick={closeRightPanel}><X size={15} /></button>}
           </div>}
-          {rightPanel === "preview" ? <div className={`code-preview-stage ${previewIsMobile ? "is-mobile-view" : ""} ${nativeMode ? "is-native-view" : ""}`}>
-            {nativeMode && (!isRunRoute || nativeDeviceSelected) ? <div className={`code-device-frame is-${selectedDevice}`}>
+          {rightPanel === "preview" && previewNavigation.index >= 0 && previewNavigation.pages[previewNavigation.index] && <div className="code-preview-browser-bar" aria-label="Browser project">
+            <div className="code-preview-browser-actions">
+              <button type="button" aria-label="Kembali ke halaman sebelumnya" title="Kembali" disabled={previewNavigation.index <= 0} onClick={() => navigatePreviewHistory(-1)}><ArrowLeft size={14} /></button>
+              <button type="button" aria-label="Ke halaman berikutnya" title="Maju" disabled={previewNavigation.index >= previewNavigation.pages.length - 1} onClick={() => navigatePreviewHistory(1)}><ChevronRight size={14} /></button>
+            </div>
+            <div className="code-preview-browser-tab"><span>1</span><strong title={previewNavigation.pages[previewNavigation.index].title}>{previewNavigation.pages[previewNavigation.index].title}</strong></div>
+            <span className="code-preview-browser-location" title={`project/${previewNavigation.pages[previewNavigation.index].path}`}>project/{previewNavigation.pages[previewNavigation.index].path}</span>
+          </div>}
+          {rightPanel === "preview" ? <div className={`code-preview-stage ${previewIsMobile ? "is-mobile-view" : ""} ${isNativePreview ? "is-native-view" : ""}`}>
+            {isNativePreview && (!isRunRoute || nativeDeviceSelected) ? <div className={`code-device-frame is-${selectedDevice}`}>
               <div className="code-device-screen">
                 <div className="code-device-status"><span>9:41</span><span className="code-device-status-icons">● ▮ ▰</span></div>
                 <div className="code-device-camera" />
                 {previewKind === "native" && previewDocument && !isRunSessionForDifferentFile ? <iframe key={previewRunId} ref={previewRef} title={`${selectedDevice === "iphone" ? "iPhone 15 Pro Max" : "Samsung S25 Ultra"} React Native preview`} sandbox="allow-scripts" srcDoc={previewDocument} /> : <div className="code-preview-empty"><span className="code-empty-device"><Smartphone size={24} /></span><strong>Preview mobile</strong><span>Tekan Run untuk menampilkan project React Native.</span></div>}
                 <div className="code-device-home" />
               </div>
-            </div> : isPhpExecutionLoading ? <div className="code-preview-empty code-preview-loading" role="status"><span className="code-output-spinner" aria-hidden="true" /><strong>{phpLoadingMessage}</strong><span>PHP berjalan lokal di sandbox browser.</span></div> : previewDocument && !isRunSessionForDifferentFile && previewKind === (nativeMode ? "native" : phpMode ? "php" : "web") ? <iframe key={previewRunId} ref={previewRef} title={nativeMode ? "Preview React Native Web fullscreen" : previewIsMobile ? "Preview mobile" : "Preview website"} className="code-web-frame" sandbox={phpMode ? "allow-scripts" : "allow-scripts allow-modals"} srcDoc={previewDocument} /> : <div className="code-preview-empty"><span className="code-empty-icon"><Play size={18} /></span><strong>Preview siap dijalankan</strong><span>Tekan Run untuk melihat hasil project.</span></div>}
+            </div> : isPhpExecutionLoading ? <div className="code-preview-empty code-preview-loading" role="status"><span className="code-output-spinner" aria-hidden="true" /><strong>{phpLoadingMessage}</strong><span>PHP berjalan lokal di sandbox browser.</span></div> : previewDocument && !isRunSessionForDifferentFile && (previewKind === "web" || previewKind === (nativeMode ? "native" : phpMode ? "php" : "web")) ? <iframe key={previewRunId} ref={previewRef} title={isNativePreview ? "Preview React Native Web fullscreen" : previewIsMobile ? "Preview mobile" : "Preview website"} className="code-web-frame" sandbox={isNativePreview ? "allow-scripts" : "allow-scripts allow-modals"} srcDoc={previewDocument} /> : <div className="code-preview-empty"><span className="code-empty-icon"><Play size={18} /></span><strong>Preview siap dijalankan</strong><span>Tekan Run untuk melihat hasil project.</span></div>}
+            {externalPreview && <div className="code-preview-external-notice" role="status" aria-live="polite">
+              <div className="code-preview-external-card">
+                <span className="code-preview-external-icon"><ExternalLink size={20} /></span>
+                <strong>Situs ini tidak bisa ditampilkan di preview</strong>
+                <span>Beberapa situs, termasuk Google, memblokir tampilan di dalam iframe.</span>
+                <code>{externalPreview.href}</code>
+                <div className="code-preview-external-actions">
+                  <a href={externalPreview.href} target="_blank" rel="noopener noreferrer">Buka {externalPreview.hostname} di tab baru <ExternalLink size={13} /></a>
+                  <button type="button" onClick={() => setExternalPreview(null)}>Kembali ke preview</button>
+                </div>
+              </div>
+            </div>}
           </div> : rightPanel === "ai" ? <section className="code-ai-panel" aria-label="AI Agent">
             <div className="code-ai-heading"><span className="code-ai-avatar"><Bot size={17} /></span><div><strong>{selectedAiModel?.label ?? "AI Agent"}</strong><small>Membaca konteks project aktif</small></div><span className="code-ai-model-badge">{selectedAiModel?.id === "courseup-ai" ? "TUTOR" : selectedAiModel?.id === "fx-intelligence-pro" ? "PRO" : selectedAiModel ? "CUSTOM" : "AI"}</span><button type="button" className="code-ai-settings-trigger" aria-label="Pengaturan AI" title="Pengaturan model dan endpoint" aria-expanded={aiSettingsOpen} onClick={() => setAiSettingsOpen((open) => !open)}><Settings2 size={15} /></button></div>
             {aiSettingsOpen && <form className="code-ai-settings" onSubmit={saveAiSettings}>
@@ -2495,6 +2768,8 @@ export default function CodeStudio({ userId }: { userId: number }) {
     {hasOpenFile && <footer className="code-statusbar" aria-label="Status editor"><span className="code-statusbar-left"><span className="code-statusbar-file">{activeFile?.name ?? ""}</span><span>{activeLineCount} baris</span></span><span className="code-statusbar-right"><span>{activeExtension.toUpperCase()}</span><span>UTF-8</span><span>LF</span><span>Spaces: 2</span><span className="code-statusbar-sync"><span className={`code-live-indicator ${isDirty ? "is-dirty" : ""}`} />{isDirty ? "Belum disimpan" : syncMessage}</span></span></footer>}
 
     {renameDialogOpen && <div className="code-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeRenameDialog(); }}><form className="code-dialog" role="dialog" aria-modal="true" aria-labelledby="code-rename-title" onSubmit={renameExplorerItem}><button type="button" className="code-dialog-close" aria-label="Tutup" onClick={closeRenameDialog}><X size={16} /></button><span className="code-dialog-icon"><FileText size={19} /></span><h2 id="code-rename-title">Ubah nama {renameTarget?.kind === "folder" ? "folder" : "file"}</h2><p>Masukkan nama lengkap {renameTarget?.kind === "folder" ? "folder" : "file"}, termasuk folder tujuan jika perlu.</p><label className="code-dialog-file-name"><span>Nama {renameTarget?.kind === "folder" ? "folder" : "file"}</span><input value={renameName} onChange={(event) => { setRenameName(event.target.value); setNewFileError(""); }} autoFocus onKeyDown={(event) => { if (event.key === "Escape") closeRenameDialog(); }} /></label>{newFileError && <small className="code-dialog-error" role="alert">{newFileError}</small>}<div><button type="button" className="code-dialog-secondary" onClick={closeRenameDialog}>Batal</button><button type="submit" className="code-dialog-primary">Simpan nama</button></div></form></div>}
+
+    {moveTarget && <div className="code-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setMoveTarget(null); }}><form className="code-dialog" role="dialog" aria-modal="true" aria-labelledby="code-move-title" onSubmit={(event) => { event.preventDefault(); moveExplorerItem(moveTarget, moveDestination); setMoveTarget(null); }}><button type="button" className="code-dialog-close" aria-label="Tutup" onClick={() => setMoveTarget(null)}><X size={16} /></button><span className="code-dialog-icon"><FolderOpen size={19} /></span><h2 id="code-move-title">Pindahkan {moveTarget.kind === "folder" ? "folder" : "file"}</h2><p>Pilih lokasi tujuan untuk <code>{moveTarget.path}</code>.</p><label className="code-dialog-file-name"><span>Folder tujuan</span><select autoFocus value={moveDestination} onChange={(event) => setMoveDestination(event.target.value)}><option value="">Root project</option>{Array.from(new Set([...folders, ...files.flatMap((file) => parentFolderPaths(file.name))])).filter((folder) => canDropExplorerItem(moveTarget, folder)).sort((left, right) => left.localeCompare(right)).map((folder) => <option key={folder} value={folder}>{folder}</option>)}</select></label><div><button type="button" className="code-dialog-secondary" onClick={() => setMoveTarget(null)}>Batal</button><button type="submit" className="code-dialog-primary">Pindahkan</button></div></form></div>}
 
     {deleteTarget && <div className="code-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) { setDeleteTarget(null); setDeleteError(""); } }}><section className="code-dialog" role="dialog" aria-modal="true" aria-labelledby="code-delete-title"><button type="button" className="code-dialog-close" aria-label="Tutup" onClick={() => { setDeleteTarget(null); setDeleteError(""); }}><X size={16} /></button><span className="code-dialog-icon"><Trash2 size={19} /></span><h2 id="code-delete-title">Hapus {deleteTarget.kind === "folder" ? "folder" : "file"}?</h2><p>{deleteTarget.kind === "folder" ? `Folder "${deleteTarget.path}" dan ${files.filter((file) => isSameOrChildPath(file.name, deleteTarget.path)).length} file di dalamnya akan dihapus.` : `File "${deleteTarget.path}" akan dihapus.`} Tindakan ini tidak dapat dibatalkan.</p>{deleteError && <small className="code-dialog-error" role="alert">{deleteError}</small>}<div><button type="button" className="code-dialog-secondary" onClick={() => { setDeleteTarget(null); setDeleteError(""); }}>Batal</button><button type="button" className="code-dialog-danger" onClick={confirmDeleteTarget}>Hapus</button></div></section></div>}
 

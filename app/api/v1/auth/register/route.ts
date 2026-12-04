@@ -2,18 +2,12 @@ import type { RowDataPacket } from "mysql2";
 import bcrypt from "bcryptjs";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { createSession, type User } from "@/lib/auth";
+import { createSession, sessionCookieHeader, type User } from "@/lib/auth";
 import { execute, queryRows } from "@/lib/db";
 import { json, readJsonLimited } from "@/lib/http";
-import { enforceAuthRateLimit } from "@/lib/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-function cookieHeader(token: string) {
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  return `courseup_session=${token}; Path=/; HttpOnly; SameSite=Lax${secure}`;
-}
 
 const registerSchema = z.object({
   username: z.string().trim().min(1).max(100),
@@ -27,9 +21,6 @@ const registerSchema = z.object({
 
 export async function POST(request: Request) {
   try {
-    const ipLimit = await enforceAuthRateLimit(request, "register");
-    if (ipLimit) return ipLimit;
-
     let body: Record<string, unknown> | null;
     try {
       body = await readJsonLimited(request, 8192);
@@ -55,9 +46,17 @@ export async function POST(request: Request) {
     const user: User = { id: result.insertId, username, email, full_name: "", profile_photo: "", role: "student" };
     const token = await createSession(user.id, false);
     const response = json({ success: true, user }, 201);
-    response.headers.append("Set-Cookie", cookieHeader(token));
+    response.headers.append("Set-Cookie", sessionCookieHeader(token));
     return response;
   } catch (error) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "ER_DUP_ENTRY"
+    ) {
+      return json({ error: "Username atau email sudah digunakan." }, 409);
+    }
     console.error("Register API error:", error);
     return json({ error: "Permintaan gagal diproses." }, 500);
   }

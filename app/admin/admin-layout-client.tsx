@@ -3,23 +3,25 @@
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
-import { Bell, BookOpen, Brain, ChartNoAxesColumn, ChevronLeft, ChevronRight, ContactRound, GraduationCap, History, LayoutDashboard, ListChecks, LogOut, Menu, Terminal, UsersRound, X } from "lucide-react";
+import { Bell, BookOpen, Brain, ChartNoAxesColumn, ChevronLeft, ChevronRight, ContactRound, Database, GraduationCap, History, LayoutDashboard, ListChecks, LogOut, Menu, Terminal, UsersRound, X } from "lucide-react";
 import { Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { apiRequest } from "@/lib/browser-api";
 
 const menu = [
-  { href: "/admin/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/admin/murid", label: "Murid", icon: GraduationCap },
-  { href: "/admin/materi", label: "Materi", icon: BookOpen },
-  { href: "/admin/quiz", label: "Kategori Quiz", icon: Brain },
-  { href: "/admin/hasilbelajar", label: "Hasil belajar", icon: ChartNoAxesColumn },
-  { href: "/admin/soal", label: "Quiz", icon: ListChecks },
-  { href: "/admin/kontak", label: "Kontak", icon: ContactRound },
-  { href: "/admin/akun", label: "Akun", icon: UsersRound },
-  { href: "/admin/notifikasi", label: "Notifikasi Email", icon: Bell },
-  { href: "/admin/aktivitas", label: "Aktivitas", icon: History },
-  { href: "/admin/developer/console", label: "Terminal", icon: Terminal },
+  { path: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { path: "murid", label: "Murid", icon: GraduationCap },
+  { path: "materi", label: "Materi", icon: BookOpen },
+  { path: "quiz", label: "Kategori Quiz", icon: Brain },
+  { path: "hasilbelajar", label: "Hasil belajar", icon: ChartNoAxesColumn },
+  { path: "soal", label: "Quiz", icon: ListChecks },
+  { path: "kontak", label: "Kontak", icon: ContactRound, developerOnly: true },
+  { path: "akun", label: "Akun", icon: UsersRound, developerOnly: true },
+  { path: "notifikasi", label: "Notifikasi Email", icon: Bell, developerOnly: true },
+  { path: "aktivitas", label: "Aktivitas", icon: History, developerOnly: true },
+  { path: "developer/console", label: "Terminal", icon: Terminal, developerOnly: true },
+  { path: "database", label: "Database & SQL", icon: Database, developerOnly: true },
 ];
+type AdminRole = "developer_admin" | "teacher_admin";
 const adminSidebarStorageKey = "courseup-admin-sidebar-collapsed";
 const adminSidebarStorageEvent = "courseup-admin-sidebar-change";
 let collapsedFallback = false;
@@ -38,8 +40,13 @@ function subscribeToCollapsedChange(onChange: () => void) {
   };
 }
 
-export default function AdminLayoutClient({ children }: { children: ReactNode }) {
-  const pathname = usePathname() || "/admin/dashboard";
+export default function AdminLayoutClient({ children, role }: { children: ReactNode; role: AdminRole }) {
+  const basePath = role === "teacher_admin" ? "/teacher-admin" : "/developer-admin";
+  const roleLabel = role === "teacher_admin" ? "Teacher Admin" : "Developer Admin";
+  const pathname = usePathname() || `${basePath}/dashboard`;
+  const visibleMenu = menu
+    .filter(({ developerOnly }) => role === "developer_admin" || !developerOnly)
+    .map(({ path, ...item }) => ({ ...item, href: `${basePath}/${path}` }));
   const collapsed = useSyncExternalStore(subscribeToCollapsedChange, getCollapsedSnapshot, () => false);
   const [drawerRoute, setDrawerRoute] = useState<string | null>(null);
   const drawerOpen = drawerRoute === pathname;
@@ -78,18 +85,18 @@ export default function AdminLayoutClient({ children }: { children: ReactNode })
 
   return <div className={`admin-layout${collapsed ? " is-collapsed" : ""}${drawerOpen ? " is-drawer-open" : ""}`}>
     <button className={`admin-drawer-backdrop${drawerOpen ? " is-open" : ""}`} type="button" aria-label="Tutup navigasi" tabIndex={drawerOpen ? 0 : -1} onClick={() => setDrawerRoute(null)} />
-    <aside className="admin-sidebar" aria-label="Navigasi administrator">
+    <aside className="admin-sidebar" aria-label={`Navigasi ${roleLabel}`}>
       <div className="admin-sidebar-header">
-        <Link className="admin-sidebar-brand" href="/admin/dashboard" aria-label="CourseUp Admin">
+        <Link className="admin-sidebar-brand" href={`${basePath}/dashboard`} aria-label={`CourseUp ${roleLabel}`}>
           <Image className="brand-logo" src="/course-up-logo.png" alt="" width={40} height={40} priority />
           <span className="admin-brand-copy"><span className="brand-name"><span>Course</span>Up</span></span>
         </Link>
         <button className="admin-drawer-close" type="button" aria-label="Tutup navigasi" onClick={() => setDrawerRoute(null)}><X size={20} /></button>
       </div>
       <nav className="admin-nav" aria-label="Navigasi admin">
-        <p className="admin-sidebar-label">MENU UTAMA</p>
-        {menu.map(({ href, label, icon: Icon }) => {
-          const active = pathname === href || (href !== "/admin/dashboard" && pathname.startsWith(`${href}/`)) || (href === "/admin/dashboard" && pathname === "/admin");
+        <p className="admin-sidebar-label">{role === "teacher_admin" ? "MENU PENGAJAR" : "MENU ADMIN"}</p>
+        {visibleMenu.map(({ href, label, icon: Icon }) => {
+          const active = pathname === href || pathname.startsWith(`${href}/`) || (href === `${basePath}/dashboard` && pathname === basePath);
           return <Link
             href={href}
             key={href}
@@ -111,8 +118,8 @@ export default function AdminLayoutClient({ children }: { children: ReactNode })
       </button>
     </aside>
     <main className="admin-main">
-      <header className="admin-topbar" aria-label="Header admin">
-        <Link className="admin-mobile-brand" href="/admin/dashboard" aria-label="CourseUp Admin">
+      <header className="admin-topbar" aria-label={`Header ${roleLabel}`}>
+        <Link className="admin-mobile-brand" href={`${basePath}/dashboard`} aria-label={`CourseUp ${roleLabel}`}>
           <Image src="/course-up-logo.png" alt="" width={36} height={36} />
           <span className="brand-name"><span>Course</span>Up</span>
         </Link>

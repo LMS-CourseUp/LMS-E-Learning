@@ -1,5 +1,6 @@
 import type { RowDataPacket } from "mysql2/promise";
 import { getRequestUser } from "@/lib/auth";
+import { hasTeachingAdminAccess } from "@/lib/admin-roles";
 import { transaction } from "@/lib/db";
 import { json, readJsonLimited } from "@/lib/http";
 
@@ -12,7 +13,7 @@ const DELETE_BATCH_SIZE = 500;
 async function roleGuard(request: Request) {
   const user = await getRequestUser(request);
   if (!user) return { response: json({ error: "Silakan masuk terlebih dahulu." }, 401) };
-  if (user.role !== "admin") return { response: json({ error: "Akses tidak diizinkan." }, 403) };
+  if (!hasTeachingAdminAccess(user.role)) return { response: json({ error: "Akses tidak diizinkan." }, 403) };
   return { user };
 }
 
