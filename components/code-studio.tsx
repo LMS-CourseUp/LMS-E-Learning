@@ -316,15 +316,65 @@ function createWebDocument(files: WorkspaceFile[], activeName: string, notifyRun
   return document;
 }
 
+const reactPreviewPackageUrls: Record<string, string> = {
+  axios: "https://esm.sh/axios@1.7.9",
+  "@tanstack/react-query": "https://esm.sh/@tanstack/react-query@5?external=react,react-dom",
+  "@react-navigation/native": "https://esm.sh/@react-navigation/native@7?external=react,react-dom,react-native",
+  "html5-qrcode": "https://esm.sh/html5-qrcode@2.3.8",
+  "lucide-react": "https://esm.sh/lucide-react@1.48.0?external=react",
+  "lucide-react-native": "https://esm.sh/lucide-react-native@0.468.0?external=react,react-native,react-native-svg",
+  "react-native-svg": "https://esm.sh/react-native-svg@15.8.0?external=react,react-native",
+};
+
+const reactPreviewBuiltins = new Set([
+  "react",
+  "react-dom",
+  "react-dom/client",
+  "react-native",
+  "react-native-web",
+  "@react-native-async-storage/async-storage",
+  "react-native-async-storage/async-storage",
+]);
+
+function getReactPreviewPackageUrl(specifier: string) {
+  const packageSegments = specifier.split("/");
+  const packageSegmentCount = specifier.startsWith("@") ? 2 : 1;
+  const packageName = packageSegments.slice(0, packageSegmentCount).join("/");
+  const subpath = packageSegments.slice(packageSegmentCount).join("/");
+  const path = `${packageName}@latest${subpath ? `/${subpath}` : ""}`;
+  const query = new URLSearchParams({ external: "react,react-dom" });
+  return `https://esm.sh/${path}?${query.toString()}`;
+}
+
+function findReactPreviewPackages(source: string, platform: "web" | "native") {
+  const specifiers = new Set<string>();
+  const imports = /(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)["']([^"']+)["']/g;
+  const safePackageSpecifier = /^(?:@[a-z\d][\w.-]*\/)?[a-z\d][\w.-]*(?:\/[a-z\d][\w.@-]*)*$/i;
+
+  for (const match of source.matchAll(imports)) {
+    const specifier = match[1];
+    if (
+      !specifier ||
+      specifier.startsWith(".") ||
+      specifier.startsWith("/") ||
+      specifier.startsWith("node:") ||
+      reactPreviewBuiltins.has(specifier) ||
+      (specifier === "html5-qrcode" && platform === "native") ||
+      !safePackageSpecifier.test(specifier)
+    ) continue;
+    specifiers.add(specifier);
+  }
+
+  return [...specifiers];
+}
+
 function createReactDocument(compiledCode: string, source: string, platform: "web" | "native", device: "iphone" | "samsung", files: WorkspaceFile[], activeName: string) {
   const safeBundle = JSON.stringify(safeInlineCode(compiledCode));
-  const libraryNames = [
-    "axios",
-    "@tanstack/react-query",
-    "@react-navigation/native",
-    "lucide-react-native",
-    "react-native-svg",
-  ].filter((name) => source.includes(name));
+  const libraryNames = findReactPreviewPackages(source, platform);
+  const packageImports = Object.fromEntries(libraryNames.map((name) => [
+    name,
+    reactPreviewPackageUrls[name] ?? getReactPreviewPackageUrl(name),
+  ]));
   const importMap = JSON.stringify({
     imports: {
       react: "https://esm.sh/react@19.2.8",
@@ -332,17 +382,15 @@ function createReactDocument(compiledCode: string, source: string, platform: "we
       "react-dom/client": "https://esm.sh/react-dom@19.2.8/client?external=react",
       "react-native": "https://esm.sh/react-native-web@0.21.3?external=react,react-dom",
       "react-native-web": "https://esm.sh/react-native-web@0.21.3?external=react,react-dom",
-      axios: "https://esm.sh/axios@1.7.9",
-      "@tanstack/react-query": "https://esm.sh/@tanstack/react-query@5?external=react,react-dom",
-      "@react-navigation/native": "https://esm.sh/@react-navigation/native@7?external=react,react-dom,react-native",
-      "lucide-react-native": "https://esm.sh/lucide-react-native@0.468.0?external=react,react-native,react-native-svg",
-      "react-native-svg": "https://esm.sh/react-native-svg@15.8.0?external=react,react-native",
+      ...packageImports,
     },
   });
-  const bridge = `const send = (level, args) => parent.postMessage({ type: 'code-output', level, text: args.map((value) => { try { return typeof value === 'string' ? value : JSON.stringify(value); } catch { return String(value); } }).join(' ') }, '*'); ['log', 'info', 'warn', 'error'].forEach((level) => { const original = console[level]; console[level] = (...args) => { send(level === 'error' ? 'error' : 'log', args); original.apply(console, args); }; }); window.onerror = (message, source, line, column) => send('error', [message + ' (' + line + ':' + column + ')']); window.addEventListener('unhandledrejection', (event) => send('error', [event.reason instanceof Error ? event.reason.message : String(event.reason)]));`;
+  const bridge = `const send = (level, args) => parent.postMessage({ type: 'code-output', level, text: args.map((value) => { try { return value instanceof Error ? value.stack || value.message : typeof value === 'string' ? value : JSON.stringify(value); } catch { return String(value); } }).join(' ') }, '*'); ['log', 'info', 'warn', 'error'].forEach((level) => { const original = console[level]; console[level] = (...args) => { send(level === 'error' ? 'error' : 'log', args); original.apply(console, args); }; }); window.onerror = (message, source, line, column) => send('error', [message + ' (' + source + ':' + line + ':' + column + ')']); window.addEventListener('unhandledrejection', (event) => send('error', [event.reason instanceof Error ? event.reason.stack || event.reason.message : String(event.reason)]));`;
   const navigation = platform === "web" ? createPreviewNavigationScript(files, activeName) : "";
   const deviceName = device === "iphone" ? "iPhone 15 Pro Max" : "Samsung S25 Ultra";
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://esm.sh; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"><script type="importmap">${importMap}</script><style>html,body,#root{min-height:100%;margin:0}body{font-family:system-ui,sans-serif}</style></head><body><div id="root"></div><script>${bridge}<\/script><script>${safeInlineCode(navigation)}<\/script><script type="module">import React from 'react'; import { createRoot } from 'react-dom/client'; import * as Native from 'react-native'; const compiled = ${safeBundle}; const libraryNames = ${JSON.stringify(libraryNames)}; const storageValues = new Map(); const asyncStorage = { getItem: async (key) => storageValues.get(key) ?? null, setItem: async (key, value) => { storageValues.set(key, String(value)); }, removeItem: async (key) => { storageValues.delete(key); }, clear: async () => { storageValues.clear(); } }; try { const importedLibraries = {}; await Promise.all(libraryNames.map(async (name) => { importedLibraries[name] = await import(name); })); const modules = { react: React, 'react-dom': await import('react-dom'), 'react-dom/client': { createRoot }, 'react-native': Native, 'react-native-web': Native, ...importedLibraries, '@react-native-async-storage/async-storage': { __esModule: true, default: asyncStorage }, 'react-native-async-storage/async-storage': { __esModule: true, default: asyncStorage } }; window.React = React; const module = { exports: {} }; const requireModule = (name) => { if (!modules[name]) throw new Error('Import belum didukung: ' + name); return modules[name]; }; new Function('module', 'exports', 'require', 'React', compiled)(module, module.exports, requireModule, React); const App = module.exports.default || module.exports.App; if (!App) throw new Error('Buat komponen App sebagai export default.'); createRoot(document.getElementById('root')).render(React.createElement(App)); parent.postMessage({type:'code-output',level:'info',text:'Preview ${platform === "native" ? `React Native Web di ${deviceName}` : "React web"} aktif.'},'*'); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); }</script></body></html>`;
+  const cameraScanner = platform === "web" && source.includes("html5-qrcode");
+  const cameraSecurity = cameraScanner ? " worker-src blob:; media-src blob:" : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://esm.sh;${cameraSecurity} style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"><script type="importmap">${importMap}</script><style>html,body,#root{min-height:100%;margin:0}body{font-family:system-ui,sans-serif}</style></head><body><div id="root"></div><script>${bridge}<\/script><script>${safeInlineCode(navigation)}<\/script><script type="module">import React from 'react'; import { createRoot } from 'react-dom/client'; import * as Native from 'react-native'; const compiled = ${safeBundle}; const libraryNames = ${JSON.stringify(libraryNames)}; const storageValues = new Map(); const asyncStorage = { getItem: async (key) => storageValues.get(key) ?? null, setItem: async (key, value) => { storageValues.set(key, String(value)); }, removeItem: async (key) => { storageValues.delete(key); }, clear: async () => { storageValues.clear(); } }; const previewLocalStorageValues = new Map(); const previewLocalStorage = { get length() { return previewLocalStorageValues.size; }, key: (index) => Array.from(previewLocalStorageValues.keys())[index] ?? null, getItem: (key) => previewLocalStorageValues.get(String(key)) ?? null, setItem: (key, value) => { previewLocalStorageValues.set(String(key), String(value)); }, removeItem: (key) => { previewLocalStorageValues.delete(String(key)); }, clear: () => { previewLocalStorageValues.clear(); } }; Object.defineProperty(window, 'localStorage', { configurable: true, value: previewLocalStorage }); try { const importedLibraries = {}; await Promise.all(libraryNames.map(async (name) => { importedLibraries[name] = { __esModule: true, ...await import(name) }; })); const modules = { react: React, 'react-dom': await import('react-dom'), 'react-dom/client': { createRoot }, 'react-native': Native, 'react-native-web': Native, ...importedLibraries, '@react-native-async-storage/async-storage': { __esModule: true, default: asyncStorage }, 'react-native-async-storage/async-storage': { __esModule: true, default: asyncStorage } }; window.React = React; const module = { exports: {} }; const requireModule = (name) => { if (!modules[name]) throw new Error('Import belum didukung: ' + name); return modules[name]; }; new Function('module', 'exports', 'require', 'React', compiled)(module, module.exports, requireModule, React); const App = module.exports.default || module.exports.App; if (!App) throw new Error('Buat komponen App sebagai export default.'); createRoot(document.getElementById('root')).render(React.createElement(App)); parent.postMessage({type:'code-output',level:'info',text:'Preview ${platform === "native" ? `React Native Web di ${deviceName}` : "React web"} aktif.'},'*'); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); }</script></body></html>`;
 }
 
 function createPhpDocument(htmlText: string, files: WorkspaceFile[], activeName: string) {
@@ -797,6 +845,7 @@ export default function CodeStudio({ userId }: { userId: number }) {
   const searchFileCount = useMemo(() => new Set(searchMatches.map((match) => match.fileName)).size, [searchMatches]);
   const scriptFile = ["js", "mjs", "cjs", "jsx", "ts", "tsx"].includes(activeExtension);
   const nativeMode = scriptFile && /(?:from\s*|require\s*\(\s*)["'](?:react-native|react-native-web)["']/.test(activeSource);
+  const allowsCamera = !nativeMode && activeSource.includes("html5-qrcode");
   const reactMode = scriptFile && !nativeMode && (["jsx", "tsx"].includes(activeExtension) || /(?:from\s*|require\s*\(\s*)["']react["']/.test(activeSource) || /<[A-Z][A-Za-z0-9]*(?:\s|\/?>)/.test(activeSource));
   const phpMode = activeExtension === "php";
   const pythonMode = activeExtension === "py";
@@ -2688,7 +2737,7 @@ export default function CodeStudio({ userId }: { userId: number }) {
                 {previewKind === "native" && previewDocument && !isRunSessionForDifferentFile ? <iframe key={previewRunId} ref={previewRef} title={`${selectedDevice === "iphone" ? "iPhone 15 Pro Max" : "Samsung S25 Ultra"} React Native preview`} sandbox="allow-scripts" srcDoc={previewDocument} /> : <div className="code-preview-empty"><span className="code-empty-device"><Smartphone size={24} /></span><strong>Preview mobile</strong><span>Tekan Run untuk menampilkan project React Native.</span></div>}
                 <div className="code-device-home" />
               </div>
-            </div> : isPhpExecutionLoading ? <div className="code-preview-empty code-preview-loading" role="status"><span className="code-output-spinner" aria-hidden="true" /><strong>{phpLoadingMessage}</strong><span>PHP berjalan lokal di sandbox browser.</span></div> : previewDocument && !isRunSessionForDifferentFile && (previewKind === "web" || previewKind === (nativeMode ? "native" : phpMode ? "php" : "web")) ? <iframe key={previewRunId} ref={previewRef} title={isNativePreview ? "Preview React Native Web fullscreen" : previewIsMobile ? "Preview mobile" : "Preview website"} className="code-web-frame" sandbox={isNativePreview ? "allow-scripts" : "allow-scripts allow-modals"} srcDoc={previewDocument} /> : <div className="code-preview-empty"><span className="code-empty-icon"><Play size={18} /></span><strong>Preview siap dijalankan</strong><span>Tekan Run untuk melihat hasil project.</span></div>}
+            </div> : isPhpExecutionLoading ? <div className="code-preview-empty code-preview-loading" role="status"><span className="code-output-spinner" aria-hidden="true" /><strong>{phpLoadingMessage}</strong><span>PHP berjalan lokal di sandbox browser.</span></div> : previewDocument && !isRunSessionForDifferentFile && (previewKind === "web" || previewKind === (nativeMode ? "native" : phpMode ? "php" : "web")) ? <iframe key={previewRunId} ref={previewRef} title={isNativePreview ? "Preview React Native Web fullscreen" : previewIsMobile ? "Preview mobile" : "Preview website"} className="code-web-frame" sandbox={isNativePreview ? "allow-scripts" : "allow-scripts allow-modals"} allow={allowsCamera ? "camera" : undefined} srcDoc={previewDocument} /> : <div className="code-preview-empty"><span className="code-empty-icon"><Play size={18} /></span><strong>Preview siap dijalankan</strong><span>Tekan Run untuk melihat hasil project.</span></div>}
             {externalPreview && <div className="code-preview-external-notice" role="status" aria-live="polite">
               <div className="code-preview-external-card">
                 <span className="code-preview-external-icon"><ExternalLink size={20} /></span>
