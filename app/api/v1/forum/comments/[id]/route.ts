@@ -1,4 +1,6 @@
+import type { RowDataPacket } from "mysql2";
 import { getRequestUser, type User } from "@/lib/auth";
+import { hasTeachingAdminAccess } from "@/lib/admin-roles";
 import { execute, queryRows } from "@/lib/db";
 import { json, parseId } from "@/lib/http";
 
@@ -21,9 +23,9 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     const commentId = parseId(id);
     if (!commentId) return json({ error: "Komentar tidak ditemukan." }, 404);
 
-    const comments = await queryRows<any[]>("SELECT user_id FROM forum_comments WHERE id = ? LIMIT 1", [commentId]);
+    const comments = await queryRows<(RowDataPacket & { user_id: number | null })[]>("SELECT user_id FROM forum_comments WHERE id = ? LIMIT 1", [commentId]);
     if (!comments[0]) return json({ error: "Komentar tidak ditemukan." }, 404);
-    if (guard.user.role !== "developer_admin" && Number(comments[0].user_id) !== guard.user.id) return json({ error: "Akses tidak diizinkan." }, 403);
+    if (!hasTeachingAdminAccess(guard.user.role) && Number(comments[0].user_id) !== guard.user.id) return json({ error: "Akses tidak diizinkan." }, 403);
 
     await execute("DELETE FROM forum_comments WHERE id = ?", [commentId]);
     return json({ success: true });

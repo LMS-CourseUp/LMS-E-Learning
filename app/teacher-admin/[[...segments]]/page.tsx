@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import AdminPage from "@/app/admin/page";
 import EditQuizPage from "@/app/admin/soal/[categorySlug]/[quizSlug]/edit/page";
 import StudentsPage from "@/app/admin/students-code-page";
+import ForumAdminPage from "@/app/admin/forum-page";
 
 export default async function TeacherAdminPage({
   params,
@@ -16,6 +17,10 @@ export default async function TeacherAdminPage({
 
   if (segments.length === 1 && segments[0] === "murid") {
     return <StudentsPage />;
+  }
+
+  if (segments.length === 1 && segments[0] === "forum") {
+    return <ForumAdminPage />;
   }
 
   if (segments.length === 2 && segments[0] === "hasilbelajar") {

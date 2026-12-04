@@ -9,6 +9,7 @@ import ConsolePage from "@/app/admin/developer/console/page";
 import EditQuizPage from "@/app/admin/soal/[categorySlug]/[quizSlug]/edit/page";
 import StudentsPage from "@/app/admin/students-code-page";
 import NotificationsPage from "@/app/admin/notifications-page";
+import ForumAdminPage from "@/app/admin/forum-page";
 
 export default async function DeveloperAdminPage({
   params,
@@ -26,6 +27,7 @@ export default async function DeveloperAdminPage({
   }
 
   if (segments.length === 1 && segments[0] === "murid") return <StudentsPage />;
+  if (segments.length === 1 && segments[0] === "forum") return <ForumAdminPage />;
   if (segments.length === 1 && segments[0] === "akun") return <AccountsPage />;
   if (segments.length === 3 && segments[0] === "akun" && segments[1] === "detail") {
     const query = await searchParams;

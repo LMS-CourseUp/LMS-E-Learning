@@ -40,10 +40,16 @@ export default function ForumPage() {
     const form = event.currentTarget;
     const fields = Object.fromEntries(new FormData(form).entries());
     try {
-      await apiRequest(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields) });
+      const result = await apiRequest<{ notification_status?: "sent" | "skipped" | "failed" }>(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(fields),
+      });
       form.reset();
       await loadThreads();
-      setError("");
+      setError(result.notification_status === "failed"
+        ? "Balasan berhasil dikirim, tetapi notifikasi email ke pemilik thread gagal dikirim."
+        : "");
     } catch (requestError) {
       if ((requestError as { status?: number }).status === 401) router.push("/login");
       setError(requestError instanceof Error ? requestError.message : "Diskusi gagal dikirim.");

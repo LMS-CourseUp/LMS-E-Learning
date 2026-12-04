@@ -3,7 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
-import { Bell, BookOpen, Brain, ChartNoAxesColumn, ChevronLeft, ChevronRight, ContactRound, Database, GraduationCap, History, LayoutDashboard, ListChecks, LogOut, Menu, Terminal, UsersRound, X } from "lucide-react";
+import { Bell, BookOpen, Brain, ChartNoAxesColumn, ChevronLeft, ChevronRight, ContactRound, Database, GraduationCap, History, LayoutDashboard, ListChecks, LogOut, Menu, MessageSquareText, Terminal, UsersRound, X } from "lucide-react";
 import { Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { apiRequest } from "@/lib/browser-api";
 
@@ -12,6 +12,7 @@ const menu = [
   { path: "murid", label: "Murid", icon: GraduationCap },
   { path: "materi", label: "Materi", icon: BookOpen },
   { path: "quiz", label: "Kategori Quiz", icon: Brain },
+  { path: "forum", label: "Forum", icon: MessageSquareText },
   { path: "hasilbelajar", label: "Hasil belajar", icon: ChartNoAxesColumn },
   { path: "soal", label: "Quiz", icon: ListChecks },
   { path: "kontak", label: "Kontak", icon: ContactRound, developerOnly: true },
