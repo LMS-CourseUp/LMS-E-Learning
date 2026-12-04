@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { ArrowRight, BarChart3, BookOpen, BookOpenText, CheckCircle2, Clock3, FileText, House, LogOut, MessageSquareText, NotebookText, PlayCircle, UserRound } from "lucide-react";
 import MobileStudentNavigation from "@/components/layout/mobile-student-navigation";
+import { useLogout } from "@/components/auth/use-logout";
 import { apiRequest, type ApiError } from "@/lib/browser-api";
 import { readCourseProgress, type CourseProgress } from "@/lib/course-progress";
 import { getCourseMaterialSlug, type CourseMaterial } from "@/lib/course-slug";
@@ -48,6 +49,7 @@ export default function HomePage() {
   const profileButtonRef = useRef<HTMLButtonElement | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const { logout, error: logoutError } = useLogout();
   const [fullName, setFullName] = useState("user CourseUp");
   const [homeActivity, setHomeActivity] = useState<HomeActivity | null>(null);
   const [activityError, setActivityError] = useState("");
@@ -131,7 +133,8 @@ export default function HomePage() {
 
   return (
     <>
-    <MobileStudentNavigation activePage="home" />
+    <MobileStudentNavigation activePage="home" onLogout={logout} />
+    {logoutError && <p className="status status-error" role="alert">{logoutError}</p>}
     <div className="flex min-h-[calc(100vh_-_64px)] bg-[#F4F7FB] text-slate-800 antialiased lg:min-h-screen">
       <aside className="z-30 hidden min-h-screen w-64 shrink-0 flex-col border-r border-slate-200/90 bg-white lg:flex" data-purpose="main-sidebar">
         <div className="profile-sidebar-brand" style={{ fontFamily: '"Plus Jakarta Sans", sans-serif' }}>
@@ -155,10 +158,10 @@ export default function HomePage() {
         </div>
 
         <div className="mt-auto border-t border-slate-100 p-4 pb-8">
-          <a href="/login" className="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors hover:bg-rose-50/80" style={{ color: "#ef4444" }}>
+          <button type="button" onClick={() => void logout()} className="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors hover:bg-rose-50/80" style={{ color: "#ef4444" }}>
             <LogOut className="h-5 w-5" />
             <span>Logout</span>
-          </a>
+          </button>
         </div>
       </aside>
 
@@ -197,10 +200,10 @@ export default function HomePage() {
               id="profileDropdown"
             >
               <div className="p-1.5">
-                <a className="flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-50" href="/login">
+                <button type="button" onClick={() => void logout()} className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-50">
                   <LogOut className="h-4 w-4 text-rose-500" />
                   <span>Logout</span>
-                </a>
+                </button>
               </div>
             </div>
           </div>

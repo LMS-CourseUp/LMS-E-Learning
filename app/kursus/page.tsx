@@ -6,6 +6,7 @@ import { ArrowRight, BookOpenText, FileText, House, LogOut, NotebookText, Play, 
 import Image from "next/image";
 import Link from "next/link";
 import MobileStudentNavigation from "@/components/layout/mobile-student-navigation";
+import { useLogout } from "@/components/auth/use-logout";
 import { apiRequest, type ApiError } from "@/lib/browser-api";
 import { readCourseProgress, type CourseProgress } from "@/lib/course-progress";
 import { getCourseMaterialSlug, type CourseMaterial } from "@/lib/course-slug";
@@ -20,6 +21,7 @@ const navItems = [
 
 export default function KursusPage() {
   const router = useRouter();
+  const { logout, error: logoutError } = useLogout();
   const [query, setQuery] = useState("");
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [currentUserName, setCurrentUserName] = useState("user CourseUp");
@@ -103,7 +105,7 @@ export default function KursusPage() {
 
   return (
     <div className="course-library-page flex min-h-screen bg-[#F4F7FB] text-[#1E293B] antialiased">
-      <MobileStudentNavigation activePage="courses" />
+      <MobileStudentNavigation activePage="courses" onLogout={logout} />
       <aside className="course-library-sidebar sticky top-0 flex h-screen w-64 min-w-[16rem] shrink-0 flex-col justify-between border-r border-[#e2e8f0] bg-white">
         <div className="flex flex-col">
           <div className="flex items-center space-x-3 border-b border-[#f1f5f9] px-6 py-6">
@@ -141,10 +143,10 @@ export default function KursusPage() {
         </div>
 
         <div className="border-t border-[#f1f5f9] px-4 pb-6 pt-4">
-          <a href="/login" className="flex w-full items-center space-x-3 rounded-xl px-3.5 py-1 text-sm font-semibold transition-colors duration-150 hover:bg-red-50" style={{ color: "#ef4444" }}>
+          <button type="button" onClick={() => void logout()} className="flex w-full items-center space-x-3 rounded-xl px-3.5 py-1 text-sm font-semibold transition-colors duration-150 hover:bg-red-50" style={{ color: "#ef4444" }}>
             <LogOut className="h-5 w-5" />
             <span>Logout</span>
-          </a>
+          </button>
         </div>
       </aside>
 
@@ -180,10 +182,10 @@ export default function KursusPage() {
               ].join(" ")}
             >
               <div className="p-1.5">
-                <a href="/login" className="flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-50">
+                <button type="button" onClick={() => void logout()} className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-50">
                   <LogOut className="h-4 w-4 text-rose-500" />
                   <span>Logout</span>
-                </a>
+                </button>
               </div>
             </div>
           </div>
@@ -214,6 +216,7 @@ export default function KursusPage() {
             </div>
           </div>
           {progressError && <p className="status status-error" role="alert">{progressError}</p>}
+          {logoutError && <p className="status status-error" role="alert">{logoutError}</p>}
 
           <div className="relative w-full pt-1">
             <Search className="absolute left-3.5 top-1/2 mt-0.5 h-4 w-4 -translate-y-1/2 text-[#94a3b8]" />

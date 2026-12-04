@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { LogOut, Menu, UserRound, X } from "lucide-react";
 import { studentNavigationItems, type StudentNavigationPage } from "@/components/layout/student-navigation";
+import { useLogout } from "@/components/auth/use-logout";
 
 type MobileStudentNavigationProps = {
   activePage: StudentNavigationPage;
@@ -13,6 +14,7 @@ type MobileStudentNavigationProps = {
 
 export default function MobileStudentNavigation({ activePage, onLogout }: MobileStudentNavigationProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const { logout, error: logoutError } = useLogout();
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -94,8 +96,9 @@ export default function MobileStudentNavigation({ activePage, onLogout }: Mobile
           {onLogout ? (
             <button type="button" onClick={() => { setMenuOpen(false); onLogout(); }}><LogOut /><span>Logout</span></button>
           ) : (
-            <Link href="/login" onClick={() => setMenuOpen(false)}><LogOut /><span>Logout</span></Link>
+            <button type="button" onClick={() => { setMenuOpen(false); void logout(); }}><LogOut /><span>Logout</span></button>
           )}
+          {logoutError && <p className="status status-error" role="alert">{logoutError}</p>}
         </div>
       </aside>
     </>

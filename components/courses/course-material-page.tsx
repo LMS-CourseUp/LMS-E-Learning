@@ -7,12 +7,14 @@ import ReactMarkdown from "react-markdown";
 import { MarkdownCodeBlock, RichHtmlContent } from "@/components/courses/rich-html";
 import { MotionButton, MotionLink, Reveal } from "@/components/ui/motion";
 import MobileStudentNavigation from "@/components/layout/mobile-student-navigation";
+import { useLogout } from "@/components/auth/use-logout";
 import { apiRequest, type ApiError } from "@/lib/browser-api";
 import { readCourseProgress, saveCourseProgress, type CourseProgress } from "@/lib/course-progress";
 import { getCourseMaterialSlug, type CourseMaterial } from "@/lib/course-slug";
 
 export default function CourseMaterialPage({ slug }: { slug: string }) {
   const router = useRouter();
+  const { logout, error: logoutError } = useLogout();
   const [materials, setMaterials] = useState<CourseMaterial[] | null>(null);
   const [markdown, setMarkdown] = useState<{ materialId: number; text: string; html?: string } | null>(null);
   const [markdownError, setMarkdownError] = useState<{ materialId: number; message: string } | null>(null);
@@ -125,7 +127,7 @@ export default function CourseMaterialPage({ slug }: { slug: string }) {
 
   return (
     <>
-      <MobileStudentNavigation activePage="courses" />
+      <MobileStudentNavigation activePage="courses" onLogout={logout} />
       <header className="course-detail-top">
         <MotionLink className="course-back-link" href="/kursus"><ArrowLeft size={16} />Kembali ke daftar materi</MotionLink>
         {selected && (
@@ -137,6 +139,7 @@ export default function CourseMaterialPage({ slug }: { slug: string }) {
       </header>
       {error && <p className="status status-error" role="alert">{error}</p>}
       {progressError && <p className="status status-error" role="alert">{progressError}</p>}
+      {logoutError && <p className="status status-error" role="alert">{logoutError}</p>}
       {materials === null ? error ? (
         <section className="surface surface-pad course-not-found">
           <h1 className="surface-title">Materi tidak dapat dimuat</h1>

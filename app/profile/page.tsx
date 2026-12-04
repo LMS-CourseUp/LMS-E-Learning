@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { BookOpenText, ChevronDown, FileText, House, LogOut, NotebookText, Upload, UserRound } from "lucide-react";
 import { apiRequest } from "@/lib/browser-api";
 import MobileStudentNavigation from "@/components/layout/mobile-student-navigation";
+import { useLogout } from "@/components/auth/use-logout";
 
 type ProfileUser = {
   id: number;
@@ -56,6 +57,7 @@ function formFromUser(user: ProfileUser): ProfileForm {
 
 export default function MyProfilePage() {
   const router = useRouter();
+  const { logout, error: logoutError } = useLogout();
   const [form, setForm] = useState<ProfileForm>(defaultProfile);
   const [initialForm, setInitialForm] = useState<ProfileForm>(defaultProfile);
   const [user, setUser] = useState<ProfileUser | null>(null);
@@ -215,12 +217,12 @@ export default function MyProfilePage() {
           </div>
         </div>
         <div className="profile-sidebar-logout">
-          <button type="button"><LogOut /><span>Logout</span></button>
+          <button type="button" onClick={() => void logout()}><LogOut /><span>Logout</span></button>
         </div>
       </aside>
 
       <div className="profile-main">
-        <MobileStudentNavigation activePage="profile" />
+        <MobileStudentNavigation activePage="profile" onLogout={logout} />
         <header className="profile-topbar">
           <div className="profile-breadcrumb">
             <span>Ruang Belajar Anda</span>
@@ -243,10 +245,10 @@ export default function MyProfilePage() {
             </button>
             <div id="profileDropdownMenu" className={`profile-dropdown${dropdownOpen ? " is-open" : ""}`} aria-hidden={!dropdownOpen}>
               <div className="p-1.5">
-                <Link href="/login" className="flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-50">
+                <button type="button" onClick={() => void logout()} className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-50">
                   <LogOut className="h-4 w-4 text-rose-500" />
                   <span>Logout</span>
-                </Link>
+                </button>
               </div>
             </div>
           </div>
@@ -265,6 +267,7 @@ export default function MyProfilePage() {
               </div>
 
               {error && <p className="profile-error" role="alert">{error}</p>}
+              {logoutError && <p className="profile-error" role="alert">{logoutError}</p>}
               {success && <p className="status" role="status">{success}</p>}
 
               <div className="profile-fields">
