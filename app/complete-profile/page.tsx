@@ -2,12 +2,19 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { apiRequest } from "@/lib/browser-api";
 
 type GoogleProfile = { email: string; full_name: string };
 type CompletedUser = { role: "student" | "teacher_admin" | "developer_admin" };
+
+function usernameFromGoogleEmail(email: string) {
+  const localPart = email.split("@")[0]?.toLowerCase() ?? "";
+  return localPart
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[._-]+|[._-]+$/g, "")
+    .slice(0, 100);
+}
 
 function roleHome(role: CompletedUser["role"]) {
   if (role === "developer_admin") return "/developer-admin/dashboard";
@@ -16,7 +23,6 @@ function roleHome(role: CompletedUser["role"]) {
 }
 
 export default function CompleteProfilePage() {
-  const router = useRouter();
   const [googleProfile, setGoogleProfile] = useState<GoogleProfile | null>(null);
   const [fullName, setFullName] = useState("");
   const [username, setUsername] = useState("");
@@ -30,10 +36,11 @@ export default function CompleteProfilePage() {
       .then((profile) => {
         setGoogleProfile(profile);
         setFullName(profile.full_name);
+        setUsername(usernameFromGoogleEmail(profile.email));
       })
       .catch(() => setSetupError("Sesi Google sudah kedaluwarsa. Mulai lagi dari tombol Masuk dengan Google."))
       .finally(() => setLoading(false));
-  }, [router]);
+  }, []);
 
   async function completeProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -45,7 +52,7 @@ export default function CompleteProfilePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, full_name: fullName }),
       });
-      router.replace(roleHome(result.user.role));
+      window.location.replace(roleHome(result.user.role));
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Profil gagal disimpan.");
     } finally {
@@ -73,14 +80,14 @@ export default function CompleteProfilePage() {
           <Image src="/course-up-logo.png" alt="Logo CourseUp" width={42} height={42} />
           <span>Course<span>Up</span></span>
         </Link>
-        <div className="forgot-password-icon"><span className="google-signin-icon" aria-hidden="true" /></div>
         <h1>Lengkapi profil Anda</h1>
         <p className="forgot-password-intro">Satu langkah lagi. Isi nama lengkap dan username sebelum melanjutkan ke CourseUp.</p>
         {error && <p className="status status-error forgot-password-status" role="alert">{error}</p>}
         <form className="forgot-password-form" onSubmit={completeProfile}>
           <label className="field">
             <span>Email Google</span>
-            <input className="input" type="email" value={googleProfile.email} readOnly />
+            <input className="input google-profile-email" type="email" value={googleProfile.email} readOnly aria-readonly="true" />
+            <small>Email dari Google tidak dapat diubah.</small>
           </label>
           <label className="field">
             <span>Nama lengkap</span>

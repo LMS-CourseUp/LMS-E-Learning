@@ -3,13 +3,19 @@
 import Image from "next/image";
 import { ArrowLeft, Eye, EyeOff, LogIn } from "lucide-react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useState, type FormEvent } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState, type FormEvent } from "react";
 import { MotionButton, MotionLink, Reveal } from "@/components/ui/motion";
 import GoogleSignInButton from "@/components/auth/google-sign-in-button";
 import { apiRequest } from "@/lib/browser-api";
 
 type User = { role: "developer_admin" | "teacher_admin" | "student" };
+
+function roleHome(role: User["role"]) {
+  if (role === "developer_admin") return "/developer-admin/dashboard";
+  if (role === "teacher_admin") return "/teacher-admin/dashboard";
+  return "/dashboard";
+}
 
 function LoginUrlNotice() {
   const searchParams = useSearchParams();
@@ -27,10 +33,21 @@ function LoginUrlNotice() {
 }
 
 export default function LoginPage() {
-  const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ user: User }>("/api/v1/auth/me").then(({ user }) => {
+      if (active) window.location.replace(roleHome(user.role));
+    }).catch((requestError) => {
+      if (!active || (requestError as { status?: number }).status === 401) return;
+      console.error("Login session check failed:", requestError);
+    });
+    return () => { active = false; };
+  }, []);
+
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = Object.fromEntries(new FormData(event.currentTarget).entries());
@@ -44,10 +61,7 @@ export default function LoginPage() {
         const url = new URL(requestedPath, window.location.origin);
         if (url.origin === window.location.origin) nextPath = `${url.pathname}${url.search}${url.hash}`;
       }
-      const roleHome = result.user.role === "developer_admin"
-        ? "/developer-admin/dashboard"
-        : result.user.role === "teacher_admin" ? "/teacher-admin/dashboard" : "/dashboard";
-      router.push(nextPath ?? roleHome);
+      window.location.replace(nextPath ?? roleHome(result.user.role));
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Gagal masuk.");
     } finally {

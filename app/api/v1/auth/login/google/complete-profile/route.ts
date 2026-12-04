@@ -8,7 +8,7 @@ import {
   GOOGLE_PROFILE_SETUP_COOKIE,
   GOOGLE_PROFILE_SETUP_PATH,
   readGoogleProfileSetupToken,
-  sessionCookieHeader,
+  SESSION_COOKIE,
   type User,
 } from "@/lib/auth";
 import { transaction } from "@/lib/db";
@@ -127,7 +127,12 @@ export async function POST(request: Request) {
 
     const session = await createSession(Number(account.id), false, Number(account.session_version));
     const response = NextResponse.json({ success: true, user: { id: account.id, role: account.role } });
-    response.headers.append("Set-Cookie", sessionCookieHeader(session));
+    response.cookies.set(SESSION_COOKIE, session, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/",
+    });
     response.cookies.set(GOOGLE_PROFILE_SETUP_COOKIE, "", {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",

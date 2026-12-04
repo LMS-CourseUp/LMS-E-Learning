@@ -6,7 +6,7 @@ import {
   createSession,
   GOOGLE_PROFILE_SETUP_COOKIE,
   GOOGLE_PROFILE_SETUP_PATH,
-  sessionCookieHeader,
+  SESSION_COOKIE,
   type User,
 } from "@/lib/auth";
 import { execute, queryRows } from "@/lib/db";
@@ -80,7 +80,12 @@ async function signIn(request: Request, account: GoogleAccount) {
   if (account.account_status !== "active") return loginRedirect(request, "account-inactive");
   const token = await createSession(Number(account.id), false, Number(account.session_version));
   const response = NextResponse.redirect(new URL(roleHome(account.role), appOrigin(request)));
-  response.headers.append("Set-Cookie", sessionCookieHeader(token));
+  response.cookies.set(SESSION_COOKIE, token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+  });
   clearOAuthState(response);
   const expiredSetup = expiredCookie(GOOGLE_PROFILE_SETUP_COOKIE, GOOGLE_PROFILE_SETUP_PATH);
   response.cookies.set(expiredSetup.name, expiredSetup.value, expiredSetup.options);
