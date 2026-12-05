@@ -4,7 +4,7 @@ import { getRequestUser } from "@/lib/auth";
 import { isDeveloperAdmin } from "@/lib/admin-roles";
 import { execute, queryRows, transaction } from "@/lib/db";
 import { json, readJsonLimited } from "@/lib/http";
-import { getSmtpConfiguration, isEmail } from "@/lib/smtp";
+import { getDatabaseOtpSmtpConfiguration, getSmtpDiagnostic, isEmail, smtpFailureMessage } from "@/lib/smtp";
 import { createOtp, hashOtp, matchesOtp } from "@/lib/otp";
 
 export const runtime = "nodejs";
@@ -70,12 +70,14 @@ export async function POST(request: Request) {
 
     if (body?.action === "send") {
       const recipient = process.env.DATABASE_ADMIN_OTP_EMAIL?.trim();
-      const config = getSmtpConfiguration();
+      const config = getDatabaseOtpSmtpConfiguration();
       if (!recipient || !isEmail(recipient)) {
         return json({ error: "Atur DATABASE_ADMIN_OTP_EMAIL ke alamat keamanan yang valid." }, 503);
       }
       if (!config) {
-        return json({ error: "Konfigurasi SMTP belum lengkap. Periksa SMTP_* di environment server." }, 503);
+        return json({
+          error: "Konfigurasi Gmail OTP belum lengkap. Atur DATABASE_ADMIN_OTP_GMAIL_USER dan DATABASE_ADMIN_OTP_GMAIL_APP_PASSWORD di environment server.",
+        }, 503);
       }
 
       const code = createOtp();
@@ -137,8 +139,9 @@ export async function POST(request: Request) {
           "UPDATE admin_database_access SET otp_hash = NULL, otp_expires_at = NULL, failed_attempts = 0, resend_available_at = NULL WHERE admin_user_id = ? AND otp_hash = ?",
           [guard.user.id, codeHash],
         );
-        console.error("Admin database OTP email delivery failed:", error instanceof Error ? error.name : "UnknownError");
-        return json({ error: "Email OTP gagal dikirim. Periksa konfigurasi SMTP dan coba lagi." }, 502);
+        const diagnostic = getSmtpDiagnostic(error);
+        console.error("Admin database OTP email delivery failed:", diagnostic);
+        return json({ error: smtpFailureMessage(diagnostic), smtpCode: diagnostic.code }, 502);
       } finally {
         transporter.close();
       }

@@ -19,6 +19,8 @@ export default function StudentAreaShell({
   const activeItem = studentNavigationItems.find(({ href }) => isStudentNavigationItemActive(pathname, href));
   const activePage = pathname.startsWith("/courses")
     ? "courses"
+    : pathname.startsWith("/bug-hunter")
+    ? "feedback"
     : activeItem?.activePage ?? null;
 
   return (
@@ -34,6 +36,7 @@ export default function StudentAreaShell({
             <nav aria-label="Navigasi utama">
               {studentNavigationItems.map(({ label, href, icon: Icon }) => {
                 const active = isStudentNavigationItemActive(pathname, href)
+                  || (href === "/feedback" && pathname.startsWith("/bug-hunter"))
                   || (href === "/kursus" && pathname.startsWith("/courses"));
                 return (
                   <Link

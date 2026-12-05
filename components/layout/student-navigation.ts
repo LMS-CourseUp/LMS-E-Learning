@@ -1,4 +1,4 @@
-import { BookOpenText, FileText, House, MessageSquareText, NotebookText, UserRound } from "lucide-react";
+import { BookOpenText, FileText, House, Lightbulb, MessageSquareText, NotebookText, UserRound } from "lucide-react";
 
 export const studentNavigationItems = [
   { label: "Beranda", href: "/", icon: House, activePage: "home" },
@@ -6,6 +6,7 @@ export const studentNavigationItems = [
   { label: "Kursus Materi", href: "/kursus", icon: BookOpenText, activePage: "courses" },
   { label: "Latihan Soal", href: "/latihan", icon: NotebookText, activePage: "practice" },
   { label: "Forum", href: "/forum", icon: MessageSquareText, activePage: "forum" },
+  { label: "Kritik & Saran", href: "/feedback", icon: Lightbulb, activePage: "feedback" },
   { label: "Code Editor", href: "/code", icon: FileText, activePage: null },
 ] as const;
 

@@ -10,6 +10,7 @@ import EditQuizPage from "@/app/admin/soal/[categorySlug]/[quizSlug]/edit/page";
 import StudentsPage from "@/app/admin/students-code-page";
 import NotificationsPage from "@/app/admin/notifications-page";
 import ForumAdminPage from "@/app/admin/forum-page";
+import FeedbackAdminPage from "@/app/admin/feedback-page";
 
 export default async function DeveloperAdminPage({
   params,
@@ -38,6 +39,7 @@ export default async function DeveloperAdminPage({
     />;
   }
   if (segments.length === 1 && segments[0] === "notifikasi") return <NotificationsPage />;
+  if (segments.length === 1 && segments[0] === "feedback") return <FeedbackAdminPage />;
   if (segments.length === 1 && segments[0] === "aktivitas") return <AuditPage />;
   if (segments.length === 1 && segments[0] === "database") return <DatabasePage />;
   if (segments.length === 1 && segments[0] === "developer") return <DeveloperPage />;

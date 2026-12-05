@@ -227,8 +227,15 @@ export default function DatabaseAdminPage() {
   async function runQuery() {
     const statement = sql.trim();
     if (!statement || queryBusy) return;
-    const isWrite = /^(INSERT|UPDATE|DELETE)\b/i.test(statement);
-    if (isWrite && !window.confirm("Query ini akan mengubah data database. Pastikan tabel dan kondisi WHERE sudah benar. Lanjutkan?")) return;
+    const isCreateTable = /^CREATE\s+TABLE\b/i.test(statement);
+    const isAlterTable = /^ALTER\s+TABLE\b/i.test(statement);
+    const isWrite = /^(INSERT|UPDATE|CREATE|ALTER)\b/i.test(statement);
+    const confirmation = isCreateTable
+      ? "CREATE TABLE akan menambah struktur database secara permanen. Periksa nama dan definisi kolom sebelum melanjutkan."
+      : isAlterTable
+        ? "ALTER TABLE akan mengubah struktur database. Hanya operasi ADD yang didukung; pastikan tabel dan kolom sudah benar."
+        : "Query ini akan mengubah data database. Pastikan tabel dan kondisi WHERE sudah benar.";
+    if (isWrite && !window.confirm(confirmation)) return;
 
     setQueryBusy(true);
     setQueryError("");
@@ -330,6 +337,7 @@ export default function DatabaseAdminPage() {
                 tables: "SHOW TABLES;",
                 users: "SELECT id, username, email, role, account_status FROM users LIMIT 50;",
                 recent: "SELECT id, username, created_at FROM users ORDER BY created_at DESC LIMIT 20;",
+                create: "CREATE TABLE IF NOT EXISTS contoh_tabel (\n  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,\n  nama VARCHAR(150) NOT NULL,\n  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,\n  PRIMARY KEY (id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
               };
               if (templates[event.target.value]) setSql(templates[event.target.value]);
               event.target.value = "";
@@ -338,6 +346,7 @@ export default function DatabaseAdminPage() {
               <option value="tables">Daftar tabel</option>
               <option value="users">Akun pengguna</option>
               <option value="recent">Pengguna terbaru</option>
+              <option value="create">Contoh CREATE TABLE</option>
             </select>
           </label>
         </div>
@@ -355,7 +364,7 @@ export default function DatabaseAdminPage() {
             placeholder="SELECT * FROM nama_tabel LIMIT 50;"
           />
           <div className="database-sql-footer">
-            <p><ShieldAlert size={14} />SELECT wajib memakai LIMIT (maks. 200 baris). UPDATE/DELETE wajib memakai WHERE. DROP, ALTER, TRUNCATE, dan perintah struktur tidak diizinkan.</p>
+            <p><ShieldAlert size={14} />SELECT wajib memakai LIMIT (maks. 200 baris). UPDATE wajib memakai WHERE. CREATE TABLE dan ALTER TABLE ADD diizinkan dengan konfirmasi; DELETE, DROP, TRUNCATE, GRANT, dan REVOKE diblokir.</p>
             <button type="button" onClick={() => void runQuery()} disabled={queryBusy || !sql.trim()}><Play size={14} fill="currentColor" />{queryBusy ? "Menjalankan..." : "Jalankan Query"}</button>
           </div>
         </div>

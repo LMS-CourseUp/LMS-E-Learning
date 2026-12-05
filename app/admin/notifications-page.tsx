@@ -23,12 +23,17 @@ function roleLabel(role: Account["role"]) {
 }
 
 type DeliveryResult = {
+  job_id: string;
   sent: number;
   total: number;
+  pending: number;
+  sending: number;
+  status: "queued" | "processing" | "completed";
   failed: { account_uuid: string; username: string; reason: string }[];
 };
 
 const draftStorageKey = "courseup-admin-email-draft";
+const activeJobStorageKey = "courseup-admin-email-active-job";
 
 function getApiStatus(error: unknown) {
   return error instanceof Error && "status" in error && typeof error.status === "number" ? error.status : undefined;
@@ -52,6 +57,7 @@ export default function NotificationsPage() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [deliveryResult, setDeliveryResult] = useState<DeliveryResult | null>(null);
+  const [activeEmailJobId, setActiveEmailJobId] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -91,6 +97,49 @@ export default function NotificationsPage() {
         setDraftStatus("error");
       } finally {
         setDraftReady(true);
+      }
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let savedJobId = "";
+    try {
+      savedJobId = window.localStorage.getItem(activeJobStorageKey) ?? "";
+    } catch (storageError) {
+      console.error("Admin notification job restore failed:", storageError);
+      return () => { active = false; };
+    }
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(savedJobId)) return () => { active = false; };
+
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      setActiveEmailJobId(savedJobId);
+      return apiRequest<DeliveryResult>(`/api/v1/admin/notifications/${savedJobId}`);
+    }).then((result) => {
+      if (!result) return;
+      if (!active) return;
+      setDeliveryResult(result);
+      if (result.status === "completed") {
+        setActiveEmailJobId("");
+        try {
+          window.localStorage.removeItem(activeJobStorageKey);
+        } catch (storageError) {
+          console.error("Admin notification resume key clear failed:", storageError);
+        }
+      }
+    }).catch((requestError) => {
+      if (!active) return;
+      if (getApiStatus(requestError) === 404) {
+        setActiveEmailJobId("");
+        try {
+          window.localStorage.removeItem(activeJobStorageKey);
+        } catch (storageError) {
+          console.error("Admin notification stale job key clear failed:", storageError);
+        }
+      } else {
+        setError(requestError instanceof Error ? requestError.message : "Status antrean email gagal dimuat.");
       }
     });
     return () => { active = false; };
@@ -190,6 +239,44 @@ export default function NotificationsPage() {
     }
   }
 
+  async function processEmailJob(jobId: string) {
+    while (true) {
+      const progress = await apiRequest<DeliveryResult>(`/api/v1/admin/notifications/${jobId}`, { method: "POST" });
+      setDeliveryResult(progress);
+      if (progress.status === "completed") {
+        try {
+          window.localStorage.removeItem(activeJobStorageKey);
+        } catch (storageError) {
+          console.error("Admin notification resume key clear failed:", storageError);
+          setError("Pengiriman selesai, tetapi penanda antrean tidak dapat dibersihkan dari browser.");
+        }
+        setActiveEmailJobId("");
+        setSendToAll(false);
+        setSelectedUuids(new Set(progress.failed.map((recipient) => recipient.account_uuid)));
+        if (progress.failed.length) {
+          setNotice(`Terkirim ke ${progress.sent} dari ${progress.total} akun. Penerima gagal ditandai untuk dicoba ulang.`);
+        } else {
+          setNotice(`Pesan berhasil dikirim ke ${progress.sent} akun.`);
+          setRecipientsOpen(false);
+        }
+        return;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 500));
+    }
+  }
+
+  async function continueEmailJob(jobId: string) {
+    setSending(true);
+    setError("");
+    try {
+      await processEmailJob(jobId);
+    } catch (requestError) {
+      setError(`${requestError instanceof Error ? requestError.message : "Pengiriman berhenti."} Antrean tersimpan; tekan Lanjutkan pengiriman untuk meneruskan.`);
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!subject.trim() || !html.trim()) {
@@ -205,9 +292,9 @@ export default function NotificationsPage() {
     setSending(true);
     setError("");
     setNotice("");
-    setDeliveryResult(null);
+    let queuedJobId = "";
     try {
-      const result = await apiRequest<DeliveryResult>("/api/v1/admin/notifications", {
+      const queued = await apiRequest<{ job_id: string; total: number }>("/api/v1/admin/notifications", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -217,20 +304,21 @@ export default function NotificationsPage() {
           account_uuids: sendToAll ? [] : Array.from(selectedUuids),
         }),
       });
-      setDeliveryResult(result);
-      if (result.failed.length) {
-        setSendToAll(false);
-        setSelectedUuids(new Set(result.failed.map((recipient) => recipient.account_uuid)));
-        setNotice(`Terkirim ke ${result.sent} dari ${result.total} akun. Penerima gagal ditandai untuk dicoba ulang.`);
-      } else {
-        setNotice(`Pesan berhasil dikirim ke ${result.sent} akun.`);
-        setRecipientsOpen(false);
+      queuedJobId = queued.job_id;
+      setActiveEmailJobId(queued.job_id);
+      try {
+        window.localStorage.setItem(activeJobStorageKey, queued.job_id);
+      } catch (storageError) {
+        console.error("Admin notification resume key save failed:", storageError);
+        setError("Pengiriman berjalan, tetapi browser tidak dapat menyimpan tombol lanjutkan. Jangan tutup halaman sebelum selesai.");
       }
+      setNotice(`Email untuk ${queued.total} akun masuk antrean. Pengiriman dilakukan bertahap.`);
+      await processEmailJob(queued.job_id);
     } catch (requestError) {
       const status = getApiStatus(requestError);
       if (status === 401) router.replace("/login");
       else if (status === 403) router.replace("/dashboard");
-      setError(requestError instanceof Error ? requestError.message : "Pesan gagal dikirim.");
+      setError(`${requestError instanceof Error ? requestError.message : "Pesan gagal dikirim."}${queuedJobId ? " Antrean tersimpan; tekan Lanjutkan pengiriman untuk meneruskan." : ""}`);
     } finally {
       setSending(false);
     }
@@ -244,6 +332,10 @@ export default function NotificationsPage() {
     </header>
     {notice && <p className="status" role="status">{notice}</p>}
     {error && !recipientsOpen && <p className="status status-error" role="alert">{error}</p>}
+    {activeEmailJobId && !sending && <section className="notification-resume-job" role="status">
+      <div><strong>Pengiriman email belum selesai</strong><span>{deliveryResult ? `${deliveryResult.sent} dari ${deliveryResult.total} terkirim · ${deliveryResult.pending} menunggu` : "Antrean tersimpan dan siap dilanjutkan."}</span></div>
+      <button type="button" className="button button-primary button-small" onClick={() => void continueEmailJob(activeEmailJobId)}><Send size={14} />Lanjutkan pengiriman</button>
+    </section>}
     {accountsError && <p className="status status-error" role="alert">{accountsError}</p>}
     {draftError && <p className="status status-error" role="alert">{draftError}</p>}
     {deliveryResult?.failed.length ? <section className="notification-failed-list" aria-live="polite">
@@ -297,6 +389,10 @@ export default function NotificationsPage() {
             <strong>Terkirim {deliveryResult.sent} dari {deliveryResult.total} email. Penerima gagal ditandai untuk dicoba ulang.</strong>
             {deliveryResult.failed.map((recipient) => <span key={recipient.account_uuid}>{recipient.username}: {recipient.reason}</span>)}
           </div> : null}
+          {deliveryResult && deliveryResult.status !== "completed" && <div className="notification-dialog-result" role="status">
+            <strong>Pengiriman bertahap: {deliveryResult.sent} dari {deliveryResult.total} terkirim.</strong>
+            <span>{deliveryResult.pending} email menunggu diproses.</span>
+          </div>}
           <footer className="notification-dialog-actions">
             <button type="button" className="button button-secondary" disabled={sending} onClick={() => setRecipientsOpen(false)}>Kembali ke pesan</button>
             <button type="submit" className="button button-primary" disabled={sending || accountsLoading || !recipientCount || recipientCount > 1000}><Send size={15} />{sending ? "Mengirim email..." : `Kirim ${recipientCount} email`}</button>
